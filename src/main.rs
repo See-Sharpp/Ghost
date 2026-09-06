@@ -1,4 +1,10 @@
-use ratatui::{DefaultTerminal, Frame};
+use std::string::String;
+use ratatui::{DefaultTerminal};
+use std::time::{Duration,Instant};
+use std::thread::sleep;
+
+mod ui;
+mod connectivity;
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
@@ -7,14 +13,63 @@ fn main() -> color_eyre::Result<()> {
 }
 
 fn app(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
+
+    let mut radio_on = true;
+    let mut last_blink =Instant::now();
+
+    let mut status = String::from("CONNECT TO NETWORK");
+
+    let mut glitch_frame:u8 =0;
+    let mut last_glitch = Instant::now();
     loop {
-        terminal.draw(render)?;
-        if crossterm::event::read()?.is_key_press() {
-            break Ok(());
+
+        terminal.draw(|frame|{
+            ui::landing::render(frame, radio_on, glitch_frame, &status)
+        })?;
+
+        // radio blink
+        if last_blink.elapsed()>= Duration::from_millis(500){
+            radio_on = !radio_on;
+            last_blink = Instant::now();
+        }
+
+        //glitch
+        if glitch_frame == 0 {
+            if last_glitch.elapsed() >= Duration::from_secs(3) {
+                glitch_frame = 1;
+                last_glitch = Instant::now();
+            }
+        } else if last_glitch.elapsed() >= Duration::from_millis(80) {
+            glitch_frame += 1;
+            last_glitch = Instant::now();
+
+            if glitch_frame > 3 {
+                glitch_frame = 0;
+            }
+        }
+
+
+        if crossterm::event::poll(Duration::from_millis(50))? {
+            if let crossterm::event::Event::Key(key_event) = crossterm::event::read()? {
+                if key_event.code == crossterm::event::KeyCode::Char('q') {
+                    break Ok(());
+                }
+                if key_event.code == crossterm::event::KeyCode::Enter {
+                    if connectivity::internet_connection::has_internet(){
+                        status = String::from("Internet connection found!");
+                        terminal.draw(|frame| {
+                            ui::landing::render(frame, radio_on, glitch_frame, &status)
+                        })?;;
+                        connectivity::yggdrasil::download_yggdrasil(&mut status);
+                    }
+                    else{
+                        status = String::from("Internet connection not found!");
+                        terminal.draw(|frame| {
+                            ui::landing::render(frame, radio_on, glitch_frame, &status)
+                        })?;
+                    }
+                }
+            }
         }
     }
-}
-
-fn render(frame: &mut Frame) {
-    frame.render_widget("hello world", frame.area());
 }
