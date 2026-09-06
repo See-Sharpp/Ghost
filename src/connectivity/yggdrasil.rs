@@ -16,24 +16,34 @@ struct Asset {
 
 const APPLICATION_NAME: &str = "yggdrasil";
 const YGGDRASIL_URL: &str = "https://api.github.com/repos/yggdrasil-network/yggdrasil-go/releases/latest";
-pub fn check_yggdrasil(status: &mut String) -> bool{
+pub fn check_yggdrasil(status: &mut String){
 
     // for Mac and Linux
     if cfg!(target_os = "macos") || cfg!(target_os = "linux") {
-        let status = process::Command::new("which")
+        let process_status = process::Command::new("which")
             .arg(APPLICATION_NAME)
             .status()
             .map(|status| status.success())
             .unwrap_or(false);
-        status
+        if process_status {
+            *status = String::from("Running yggdrasil");
+        }
+        else {
+            download_yggdrasil(status);
+        }
     }
     else {
-        let status = process::Command::new("where")
+        let process_status = process::Command::new("where")
             .arg(APPLICATION_NAME)
             .status()
             .map(|status| status.success())
             .unwrap_or(false);
-        status
+        if process_status {
+            *status = String::from("Running yggdrasil");
+        }
+        else {
+            download_yggdrasil(status);
+        }
     }
 
 }

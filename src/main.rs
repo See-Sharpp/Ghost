@@ -60,7 +60,7 @@ fn app(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
                         terminal.draw(|frame| {
                             ui::landing::render(frame, radio_on, glitch_frame, &status)
                         })?;;
-                        connectivity::yggdrasil::download_yggdrasil(&mut status);
+                        connectivity::yggdrasil::check_yggdrasil(&mut status);
                     }
                     else{
                         status = String::from("Internet connection not found!");
