@@ -2,6 +2,7 @@ use std::{process};
 use std::error::Error;
 use reqwest;
 use serde::{Deserialize};
+use tokio::io::AsyncWriteExt;
 
 #[derive(Deserialize)]
 struct Release {
@@ -16,60 +17,33 @@ struct Asset {
 
 const APPLICATION_NAME: &str = "yggdrasil";
 const YGGDRASIL_URL: &str = "https://api.github.com/repos/yggdrasil-network/yggdrasil-go/releases/latest";
-pub fn check_yggdrasil(status: &mut String){
+pub async fn check_yggdrasil(status: &mut String){
 
-    // for Mac and Linux
-    if cfg!(target_os = "macos") || cfg!(target_os = "linux") {
-        let process_status = process::Command::new("which")
-            .arg(APPLICATION_NAME)
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-        if process_status {
-            *status = String::from("Running yggdrasil");
-        }
-        else {
-            download_yggdrasil(status);
+    if is_service_running(){
+        *status = String::from("Yggdrasil is running");
+    }
+    else{
+        match download_yggdrasil(status).await{
+            Ok(()) => {
+                *status = String::from("Yggdrasil downloaded");
+            },
+            Err(e) => {
+                *status = e.to_string();
+            }
         }
     }
-    else {
-        let process_status = process::Command::new("where")
-            .arg(APPLICATION_NAME)
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-        if process_status {
-            *status = String::from("Running yggdrasil");
-        }
-        else {
-            download_yggdrasil(status);
-        }
-    }
-
 }
 
-pub fn download_yggdrasil(status: &mut String){
+pub async fn get_yggdrasil_url()-> Result<String, Box<dyn Error>> {
 
-    let result = reqwest::blocking::Client::new()
+    let response = reqwest::Client::new()
         .get(YGGDRASIL_URL)
         .header("User-Agent", "ghost-tui")
-        .send();
+        .send()
+        .await?;
 
-    let response = match result {
-        Ok(response) => response,
-        Err(error)=>{
-            println!("Failed to connect {}",error);
-            return;
-        }
-    };
 
-    let release: Release = match response.json() {
-        Ok(release) => release,
-        Err(error)=>{
-            *status = format!("{}", error.description());
-            return;
-        }
-    };
+    let release: Release = response.json().await?;
 
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -93,14 +67,94 @@ pub fn download_yggdrasil(status: &mut String){
 
     match asset {
         Some(asset)=>{
-            *status = "Downloading Yggdrasil ".to_string() + &asset.name;
+            Ok(asset.browser_download_url.clone())
         }
         None=>{
-            *status = "Downloading Yggdrasil failed.".to_string();
+            Err(format!("No downloadable assets found for {}", os).into())
         }
     }
 }
 
-pub fn install_yggdrasil(){
+pub async fn download_yggdrasil(status: &mut String)-> Result<(), Box<dyn Error>>{
 
+    *status = String::from("Downloading Yggdrasil");
+
+    let url = get_yggdrasil_url().await?;
+
+    let file_name = url.split('/').last().ok_or("Invalid download URL")?;
+
+    let download_path = std::env::temp_dir().join(file_name);
+
+    let client = reqwest::Client::new();
+
+    let mut response = client.get(url)
+        .header("User-Agent", "ghost-tui")
+        .send()
+        .await?;
+
+    if !response.status().is_success(){
+        return Err(
+            format!("Download failed {}",response.status()).into()
+        );
+    }
+
+    let mut file = tokio::fs::File::create(&download_path).await?;
+
+    while let Some(chunk) = response.chunk().await? {
+        file.write_all(&chunk).await?;
+    }
+
+    file.flush().await?;
+
+    #[cfg(target_os = "linux")]
+    {
+        process::Command::new("xdg-open")
+            .arg(&download_path)
+            .spawn()?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        process::Command::new("open")
+            .arg(&download_path)
+            .spawn()?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        process::Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "",
+                download_path.to_str().ok_or("invalid path")?
+            ])
+            .spawn()?;
+    }
+    Ok(())
+}
+
+pub fn is_service_running() -> bool{
+
+    if cfg!(target_os = "macos") || cfg!(target_os = "linux") {
+
+        let process_status = process::Command::new("pgrep")
+            .args(["-x",APPLICATION_NAME])
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+
+        process_status
+    } else{
+
+        let process_status = process::Command::new("sc")
+            .args(["query", APPLICATION_NAME])
+            .output()
+            .map(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("RUNNING")
+            })
+            .unwrap_or(false);
+        process_status
+    }
 }

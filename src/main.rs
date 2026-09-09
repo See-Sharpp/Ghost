@@ -1,18 +1,20 @@
 use std::string::String;
 use ratatui::{DefaultTerminal};
 use std::time::{Duration,Instant};
-use std::thread::sleep;
+use std::sync::mpsc;
 
 mod ui;
 mod connectivity;
 
+
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
-    ratatui::run(app)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    ratatui::run(|terminal| app(terminal,&runtime))?;
     Ok(())
 }
 
-fn app(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
+fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std::io::Result<()> {
 
     let mut radio_on = true;
     let mut last_blink =Instant::now();
@@ -21,8 +23,11 @@ fn app(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
 
     let mut glitch_frame:u8 =0;
     let mut last_glitch = Instant::now();
+    let (tx, rx) = mpsc::channel();
     loop {
-
+        if let Ok(new_status) = rx.try_recv() {
+            status = new_status;
+        }
         terminal.draw(|frame|{
             ui::landing::render(frame, radio_on, glitch_frame, &status)
         })?;
@@ -59,8 +64,17 @@ fn app(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
                         status = String::from("Internet connection found!");
                         terminal.draw(|frame| {
                             ui::landing::render(frame, radio_on, glitch_frame, &status)
-                        })?;;
-                        connectivity::yggdrasil::check_yggdrasil(&mut status);
+                        })?;
+
+                        let tx = tx.clone();
+
+                        runtime.spawn(async move {
+                            let mut status = String::new();
+
+                            connectivity::yggdrasil::check_yggdrasil(&mut status).await;
+
+                            let _ = tx.send(status);
+                        });
                     }
                     else{
                         status = String::from("Internet connection not found!");
