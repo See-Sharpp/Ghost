@@ -17,18 +17,22 @@ struct Asset {
 
 const APPLICATION_NAME: &str = "yggdrasil";
 const YGGDRASIL_URL: &str = "https://api.github.com/repos/yggdrasil-network/yggdrasil-go/releases/latest";
-pub async fn check_yggdrasil(status: &mut String){
+pub async fn check_yggdrasil(tx: &std::sync::mpsc::Sender<String>){
+
+    let _ = tx.send(String::from("Checking Yggdrasil service..."));
+    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
     if is_service_running(){
-        *status = String::from("Yggdrasil is running");
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        let _ = tx.send(String::from("Yggdrasil is running"));
     }
     else{
-        match download_yggdrasil(status).await{
+        match download_yggdrasil(tx).await{
             Ok(()) => {
-                *status = String::from("Yggdrasil downloaded");
+                let _ = tx.send(String::from("Yggdrasil downloaded"));
             },
             Err(e) => {
-                *status = e.to_string();
+                let _ = tx.send(e.to_string());
             }
         }
     }
@@ -75,11 +79,13 @@ pub async fn get_yggdrasil_url()-> Result<String, Box<dyn Error>> {
     }
 }
 
-pub async fn download_yggdrasil(status: &mut String)-> Result<(), Box<dyn Error>>{
+pub async fn download_yggdrasil(tx: &std::sync::mpsc::Sender<String>)-> Result<(), Box<dyn Error>>{
 
-    *status = String::from("Downloading Yggdrasil");
+    let _ = tx.send(String::from("Downloading Yggdrasil"));
+    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
     let url = get_yggdrasil_url().await?;
+    let _ = tx.send(url.clone());
 
     let file_name = url.split('/').last().ok_or("Invalid download URL")?;
 
