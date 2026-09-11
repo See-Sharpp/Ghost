@@ -3,6 +3,7 @@ use std::error::Error;
 use reqwest;
 use serde::{Deserialize};
 use tokio::io::AsyncWriteExt;
+use std::process::Stdio;
 
 #[derive(Deserialize)]
 struct Release {
@@ -114,15 +115,28 @@ pub async fn download_yggdrasil(tx: &std::sync::mpsc::Sender<String>)-> Result<(
 
     #[cfg(target_os = "linux")]
     {
-        process::Command::new("xdg-open")
-            .arg(&download_path)
-            .spawn()?;
+        let path_str = download_path.to_str().ok_or("invalid path")?;
+
+        let output = process::Command::new("pkexec")
+            .args(["/usr/bin/ghost-tui-helper", "install-deb", path_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Helper install failed: {}", stderr).into());
+        }
     }
 
     #[cfg(target_os = "macos")]
     {
         process::Command::new("open")
             .arg(&download_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()?;
     }
 
@@ -135,6 +149,9 @@ pub async fn download_yggdrasil(tx: &std::sync::mpsc::Sender<String>)-> Result<(
                 "",
                 download_path.to_str().ok_or("invalid path")?
             ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()?;
     }
     Ok(())

@@ -21,3 +21,15 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+
+[package.metadata.deb]
+maintainer = "Vyom <you@example.com>"
+copyright = "2026, Vyom"
+depends = "$auto"
+extended-description = "Ghost TUI — checks and installs the Yggdrasil network service"
+assets = [
+    ["target/release/ghost-tui", "usr/bin/", "755"],
+    ["debian/ghost-tui-helper", "usr/bin/ghost-tui-helper", "755"],
+    ["debian/ghost-tui.policy", "usr/share/polkit-1/actions/com.ghosttui.manage-yggdrasil.policy", "644"],
+]
