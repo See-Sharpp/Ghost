@@ -45,7 +45,8 @@ pub async fn get_yggdrasil_url()-> Result<String, Box<dyn Error>> {
         .get(YGGDRASIL_URL)
         .header("User-Agent", "ghost-tui")
         .send()
-        .await?;
+        .await?
+        .error_for_status()?;
 
 
     let release: Release = response.json().await?;
@@ -60,7 +61,8 @@ pub async fn get_yggdrasil_url()-> Result<String, Box<dyn Error>> {
             ("macos","aarch64") => asset.name.contains("macos-arm64"),
             ("macos","x86_64") => asset.name.contains("macos-amd64"),
 
-            ("windows", "x86_64") => asset.name.contains("amd64.msi"),
+            ("windows", "x86_64") => asset.name.contains("x64.msi"),
+            ("windows", "x86") => asset.name.contains("x86.msi"),
             ("windows", "aarch64") => asset.name.contains("arm64.msi"),
 
             ("linux", "x86_64") => asset.name.contains("amd64.deb"),
@@ -86,7 +88,6 @@ pub async fn download_yggdrasil(tx: &std::sync::mpsc::Sender<String>)-> Result<(
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
     let url = get_yggdrasil_url().await?;
-    let _ = tx.send(url.clone());
 
     let file_name = url.split('/').last().ok_or("Invalid download URL")?;
 
@@ -97,7 +98,8 @@ pub async fn download_yggdrasil(tx: &std::sync::mpsc::Sender<String>)-> Result<(
     let mut response = client.get(url)
         .header("User-Agent", "ghost-tui")
         .send()
-        .await?;
+        .await?
+        .error_for_status()?;
 
     if !response.status().is_success(){
         return Err(
