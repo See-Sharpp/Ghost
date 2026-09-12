@@ -1,0 +1,14 @@
+# Rust build artifacts
+/target/
+
+# RustRover / IntelliJ IDEA
+.idea/
+*.iml
+
+# macOS
+.DS_Store
+
+# Environment files
+.env
+.env.*
+!.env.example

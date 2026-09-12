@@ -4,12 +4,16 @@ version = "0.1.0"
 description = "A command line TUI application for direct P2P connection via ygk"
 authors = ["Yash Solanki <yashvsolanki81@gmail.com>"]
 license = "MIT"
-edition = "2024"
+edition = "2021"
 
 [dependencies]
 color-eyre = "0.6.5"
 crossterm = "0.29.0"
 ratatui = "0.30.2"
+reqwest = { version = "0.13.4", features = ["blocking", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+
 
 # Read the optimization guideline for more details: https://ratatui.rs/recipes/apps/release-your-app/#optimizations
 [profile.release]
@@ -17,3 +21,15 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+
+[package.metadata.deb]
+maintainer = "Vyom <you@example.com>"
+copyright = "2026, Vyom"
+depends = "$auto"
+extended-description = "Ghost TUI — checks and installs the Yggdrasil network service"
+assets = [
+    ["target/release/ghost-tui", "usr/bin/", "755"],
+    ["debian/ghost-tui-helper", "usr/bin/ghost-tui-helper", "755"],
+    ["debian/ghost-tui.policy", "usr/share/polkit-1/actions/com.ghosttui.manage-yggdrasil.policy", "644"],
+]
