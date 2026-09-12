@@ -1,8 +1,8 @@
 use ratatui::{
-    Frame,
-    widgets::{Block, Borders, BorderType, Paragraph},
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Style, Modifier},
+    style::{Color, Modifier, Style},
+    widgets::{Block, BorderType, Borders, Paragraph},
+    Frame,
 };
 
 const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";
@@ -11,7 +11,6 @@ const QUIT: &str = "[ Q ] Quit";
 
 const HEADER: &str = " GHOST NETWORK TERMINAL";
 const VERSION: &str = "v0.1.0 ";
-
 
 const LOGO: &str = r#"
            ██████╗   ██╗  ██╗  ██████╗  ███████╗ ████████╗
@@ -34,16 +33,12 @@ const HOT_ORANGE: Color = Color::Rgb(255, 120, 40);
 const DEEP_PURPLE: Color = Color::Rgb(70, 20, 110);
 const CYBER_WHITE: Color = Color::Rgb(220, 255, 255);
 
-pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String){
-
+pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &String) {
     let block = Block::default()
         .borders(Borders::ALL)
         .style(Style::default().bg(DARK_BG))
         .border_type(BorderType::Double)
-        .border_style(
-            Style::default()
-                .fg(NEON_CYAN),
-        );
+        .border_style(Style::default().fg(NEON_CYAN));
 
     let terminal_area = frame.area();
 
@@ -77,14 +72,12 @@ pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String)
 
     let ghost_logo = Paragraph::new(LOGO)
         .alignment(Alignment::Center)
-        .style(
-            Style::default()
-                .fg(logo_color)
-                .add_modifier(Modifier::BOLD),
-        );
+        .style(Style::default().fg(logo_color).add_modifier(Modifier::BOLD));
 
     let ghost_tagline = Paragraph::new(TAGLINE).alignment(Alignment::Center).style(
-        Style::default().fg(NEON_YELLOW).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(NEON_YELLOW)
+            .add_modifier(Modifier::BOLD),
     );
 
     let connect_text = if radio_on {
@@ -104,9 +97,7 @@ pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String)
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Double)
-                .border_style(
-                    Style::default().fg(NEON_CYAN),
-                ),
+                .border_style(Style::default().fg(NEON_CYAN)),
         );
 
     let ghost_continue = Paragraph::new(CONTINUE)
@@ -117,9 +108,11 @@ pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String)
         .alignment(Alignment::Center)
         .style(Style::default().fg(NEON_RED));
 
-    let header = Paragraph::new(HEADER)
-        .alignment(Alignment::Left)
-        .style(Style::default().fg(CYBER_WHITE).add_modifier(Modifier::BOLD));
+    let header = Paragraph::new(HEADER).alignment(Alignment::Left).style(
+        Style::default()
+            .fg(CYBER_WHITE)
+            .add_modifier(Modifier::BOLD),
+    );
 
     let version = Paragraph::new(VERSION)
         .alignment(Alignment::Right)
@@ -168,10 +161,7 @@ pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String)
 
     let header_area = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(50),
-            Constraint::Percentage(50),
-        ])
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(chunks[9]);
 
     let connecting_area = Layout::default()
@@ -182,7 +172,6 @@ pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String)
             Constraint::Percentage(30),
         ])
         .split(chunks[5]);
-
 
     let controls_container = Layout::default()
         .direction(Direction::Horizontal)
@@ -195,20 +184,15 @@ pub fn render(frame: &mut Frame, radio_on:bool, glitch_frame:u8, status:&String)
 
     let controls_area = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(50),
-            Constraint::Percentage(50),
-        ])
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(controls_container[1]);
-
 
     frame.render_widget(block, area);
     frame.render_widget(ghost_logo, logo_area);
     frame.render_widget(ghost_tagline, chunks[3]);
-    frame.render_widget(ghost_connect,connecting_area[1]);
+    frame.render_widget(ghost_connect, connecting_area[1]);
     frame.render_widget(ghost_continue, controls_area[0]);
     frame.render_widget(ghost_quit, controls_area[1]);
     frame.render_widget(header, header_area[0]);
     frame.render_widget(version, header_area[1]);
 }
-
