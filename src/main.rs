@@ -1,39 +1,42 @@
+use ratatui::DefaultTerminal;
 use std::string::String;
-use ratatui::{DefaultTerminal};
-use std::time::{Duration,Instant};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-mod ui;
 mod connectivity;
 mod encryption;
+mod ui;
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let runtime = tokio::runtime::Runtime::new()?;
-    ratatui::run(|terminal| app(terminal,&runtime))?;
+    ratatui::run(|terminal| app(terminal, &runtime))?;
     Ok(())
 }
 
 fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std::io::Result<()> {
-
     let mut radio_on = true;
-    let mut last_blink =Instant::now();
+    let mut last_blink = Instant::now();
 
     let mut status = String::from("CONNECT TO NETWORK");
 
-    let mut glitch_frame:u8 =0;
+    let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
     let (tx, rx) = mpsc::channel();
+
+    // Clear any pending input events from cargo run
+    while crossterm::event::poll(Duration::from_millis(10))? {
+        let _ = crossterm::event::read();
+    }
+
     loop {
         if let Ok(new_status) = rx.try_recv() {
             status = new_status;
         }
-        terminal.draw(|frame|{
-            ui::landing::render(frame, radio_on, glitch_frame, &status)
-        })?;
+        terminal.draw(|frame| ui::landing::render(frame, radio_on, glitch_frame, &status))?;
 
         // radio blink
-        if last_blink.elapsed()>= Duration::from_millis(500){
+        if last_blink.elapsed() >= Duration::from_millis(500) {
             radio_on = !radio_on;
             last_blink = Instant::now();
         }
@@ -53,14 +56,13 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
             }
         }
 
-
         if crossterm::event::poll(Duration::from_millis(50))? {
             if let crossterm::event::Event::Key(key_event) = crossterm::event::read()? {
                 if key_event.code == crossterm::event::KeyCode::Char('q') {
                     break Ok(());
                 }
                 if key_event.code == crossterm::event::KeyCode::Enter {
-                    if connectivity::internet_connection::has_internet(){
+                    if connectivity::internet_connection::has_internet() {
                         status = String::from("Internet connection found!");
                         terminal.draw(|frame| {
                             ui::landing::render(frame, radio_on, glitch_frame, &status)
@@ -69,14 +71,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         let tx = tx.clone();
 
                         runtime.spawn(async move {
-                            let mut status = String::new();
-
-                            connectivity::yggdrasil::check_yggdrasil(&mut status).await;
-
-                            let _ = tx.send(status);
+                            connectivity::yggdrasil::check_yggdrasil(&tx).await;
                         });
-                    }
-                    else{
+                    } else {
                         status = String::from("Internet connection not found!");
                         terminal.draw(|frame| {
                             ui::landing::render(frame, radio_on, glitch_frame, &status)
