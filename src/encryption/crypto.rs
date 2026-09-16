@@ -1,13 +1,12 @@
 use aead::{AeadCore, OsRng};
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use chacha20poly1305::aead::Aead;
-use x25519_dalek::{EphemeralSecret, PublicKey};
-use rand::{rng, RngExt};
-use sha2::Sha256;
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use hkdf::Hkdf;
+use rand::{RngExt, rng};
+use sha2::Sha256;
+use x25519_dalek::{EphemeralSecret, PublicKey};
 
-pub fn generate_secret() -> (EphemeralSecret, PublicKey){
-
+pub fn generate_secret() -> (EphemeralSecret, PublicKey) {
     let mut random = rng();
     let secret_key = EphemeralSecret::random_from_rng(&mut random);
     let public_key = PublicKey::from(&secret_key);
@@ -15,20 +14,18 @@ pub fn generate_secret() -> (EphemeralSecret, PublicKey){
     (secret_key, public_key)
 }
 
-pub fn generate_shared_secret(my_secret:EphemeralSecret, public_key: &PublicKey) -> [u8; 32]{
-
+pub fn generate_shared_secret(my_secret: EphemeralSecret, public_key: &PublicKey) -> [u8; 32] {
     let shared_secret = my_secret.diffie_hellman(public_key);
     shared_secret.to_bytes()
 }
 
-pub fn generate_symmetric_key() -> [u8; 32]{
-    let mut symmetric_key = [0u8;32];
+pub fn generate_symmetric_key() -> [u8; 32] {
+    let mut symmetric_key = [0u8; 32];
     rng().fill(&mut symmetric_key);
     symmetric_key
 }
 
-pub fn derive_encryption_key(shared_secret: [u8; 32]) -> [u8; 32]{
-
+pub fn derive_encryption_key(shared_secret: [u8; 32]) -> [u8; 32] {
     let hk = Hkdf::<Sha256>::new(None, &shared_secret);
 
     let mut key = [0u8; 32];
@@ -38,8 +35,10 @@ pub fn derive_encryption_key(shared_secret: [u8; 32]) -> [u8; 32]{
 }
 
 // Vec<u8> -> resultant encrypted key and [u8; 12] is for nonce
-pub fn encrypt_symmetric_key(shared_secret: [u8; 32], symmetric_key: [u8; 32]) -> Result<(Vec<u8>, [u8; 12]), chacha20poly1305::aead::Error>{
-
+pub fn encrypt_symmetric_key(
+    shared_secret: [u8; 32],
+    symmetric_key: [u8; 32],
+) -> Result<(Vec<u8>, [u8; 12]), chacha20poly1305::aead::Error> {
     let hkdf = derive_encryption_key(shared_secret);
 
     let cipher = ChaCha20Poly1305::new_from_slice(&hkdf).unwrap();
@@ -56,8 +55,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_shared_secret_for_both_peer(){
-
+    fn test_shared_secret_for_both_peer() {
         let (alice_secret, alice_public_key) = generate_secret();
         let (bob_secret, bob_public_key) = generate_secret();
 
@@ -68,14 +66,13 @@ mod tests {
     }
 
     #[test]
-    fn test_symmetric_key_generation(){
+    fn test_symmetric_key_generation() {
         let key = generate_symmetric_key();
         assert_eq!(key.len(), 32);
     }
 
     #[test]
-    fn test_encrypt_and_decrypt_symmetric_key(){
-
+    fn test_encrypt_and_decrypt_symmetric_key() {
         let (alice_secret, alice_public_key) = generate_secret();
         let (bob_secret, bob_public_key) = generate_secret();
 
@@ -86,13 +83,16 @@ mod tests {
 
         let symmetric_key = generate_symmetric_key();
 
-        let (encrypted_key, nonce) = encrypt_symmetric_key(alice_shared_secret, symmetric_key).unwrap();
+        let (encrypted_key, nonce) =
+            encrypt_symmetric_key(alice_shared_secret, symmetric_key).unwrap();
 
         let bob_encryption_key = derive_encryption_key(bob_shared_secret); // get same hkdf
 
         let cipher = ChaCha20Poly1305::new_from_slice(&bob_encryption_key).unwrap();
 
-        let decrypted_key = cipher.decrypt(&nonce.into(), encrypted_key.as_ref()).unwrap();
+        let decrypted_key = cipher
+            .decrypt(&nonce.into(), encrypted_key.as_ref())
+            .unwrap();
 
         assert_eq!(decrypted_key, symmetric_key.to_vec());
     }
