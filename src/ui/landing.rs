@@ -1,8 +1,8 @@
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     widgets::{Block, BorderType, Borders, Paragraph},
+    Frame,
 };
 
 const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";

@@ -23,6 +23,12 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
     let (tx, rx) = mpsc::channel();
+
+    // Clear any pending input events from cargo run
+    while crossterm::event::poll(Duration::from_millis(10))? {
+        let _ = crossterm::event::read();
+    }
+
     loop {
         if let Ok(new_status) = rx.try_recv() {
             status = new_status;
@@ -65,11 +71,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         let tx = tx.clone();
 
                         runtime.spawn(async move {
-                            let mut status = String::new();
-
-                            connectivity::yggdrasil::check_yggdrasil(&mut status).await;
-
-                            let _ = tx.send(status);
+                            connectivity::yggdrasil::check_yggdrasil(&tx).await;
                         });
                     } else {
                         status = String::from("Internet connection not found!");
