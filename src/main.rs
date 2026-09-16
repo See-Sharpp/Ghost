@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 mod ui;
 mod connectivity;
-
+mod encryption;
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
