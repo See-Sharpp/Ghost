@@ -6,7 +6,6 @@ use ratatui::{
 };
 
 const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";
-const CONTINUE: &str = "[ Enter ] Continue";
 const QUIT: &str = "[ Q ] Quit";
 
 const HEADER: &str = " GHOST NETWORK TERMINAL";
@@ -30,10 +29,17 @@ const NEON_RED: Color = Color::Rgb(255, 55, 55);
 const NEON_GREEN: Color = Color::Rgb(0, 255, 140);
 const CYBER_BLUE: Color = Color::Rgb(40, 130, 255);
 const HOT_ORANGE: Color = Color::Rgb(255, 120, 40);
-const DEEP_PURPLE: Color = Color::Rgb(70, 20, 110);
 const CYBER_WHITE: Color = Color::Rgb(220, 255, 255);
 
-pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &String) {
+/// `continue_hint` is derived from App::landing_view() each frame — pass
+/// "" to hide the Enter hint entirely (e.g. while Checking/Downloading).
+pub fn render(
+    frame: &mut Frame,
+    radio_on: bool,
+    glitch_frame: u8,
+    status: &str,
+    continue_hint: &str,
+) {
     let block = Block::default()
         .borders(Borders::ALL)
         .style(Style::default().bg(DARK_BG))
@@ -100,7 +106,9 @@ pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &Stri
                 .border_style(Style::default().fg(NEON_CYAN)),
         );
 
-    let ghost_continue = Paragraph::new(CONTINUE)
+    // Dynamic — empty string renders as blank, so the hint only ever
+    // appears when Enter is actually wired up to do something.
+    let ghost_continue = Paragraph::new(continue_hint)
         .alignment(Alignment::Center)
         .style(Style::default().fg(NEON_PURPLE));
 

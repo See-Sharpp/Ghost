@@ -2,6 +2,7 @@ use ratatui::DefaultTerminal;
 use std::string::String;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use connectivity::yggdrasil::YggEvent;
 
 mod connectivity;
 mod ui;
@@ -13,26 +14,96 @@ fn main() -> color_eyre::Result<()> {
     Ok(())
 }
 
+fn view_for(ygg: &YggEvent) -> (String, String) {
+    match ygg {
+        YggEvent::Checking => ("Checking for Yggdrasil...".into(), String::new()),
+        YggEvent::Running => ("Yggdrasil active".into(), "[ Enter ] Continue".into()),
+        YggEvent::NotFound => ("Yggdrasil not found, fetching...".into(), String::new()),
+        YggEvent::Downloading { downloaded, total } => {
+            let text = match total {
+                Some(t) if *t > 0 => format!(
+                    "Downloading Yggdrasil... {} KB / {} KB",
+                    downloaded / 1024,
+                    t / 1024
+                ),
+                _ => format!("Downloading Yggdrasil... {} KB", downloaded / 1024),
+            };
+            (text, String::new())
+        }
+        YggEvent::Installing => {
+            let text = if cfg!(target_os = "linux") {
+                "Installing Yggdrasil...".to_string()
+            } else {
+                "Complete the installer window that just opened".to_string()
+            };
+            (text, String::new())
+        }
+        YggEvent::Success => ("Yggdrasil installed \u{2713}".into(), "[ Enter ] Continue".into()),
+        YggEvent::Failed(e) => (format!("Error: {e}"), "[ Enter ] Retry".into()),
+    }
+}
+
 fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std::io::Result<()> {
     let mut radio_on = true;
     let mut last_blink = Instant::now();
-
-    let mut status = String::from("CONNECT TO NETWORK");
-
+    let mut home_screen = ui::home::HomeScreen::new();
+ 
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel::<YggEvent>();
+ 
+    let mut ygg = YggEvent::Checking;
+    let mut nudge_until: Option<Instant> = None;
+    let mut success_since: Option<Instant> = None;
+    let mut on_main_page = false;
 
     // Clear any pending input events from cargo run
     while crossterm::event::poll(Duration::from_millis(10))? {
         let _ = crossterm::event::read();
     }
 
+    {
+        let tx = tx.clone();
+        runtime.spawn(async move {
+            connectivity::yggdrasil::check_yggdrasil(&tx).await;
+        });
+    }
+
     loop {
-        if let Ok(new_status) = rx.try_recv() {
-            status = new_status;
+        while let Ok(event) = rx.try_recv() {
+            if let YggEvent::Success = event {
+                success_since = Some(Instant::now());
+            }
+            ygg = event;
         }
-        terminal.draw(|frame| ui::landing::render(frame, radio_on, glitch_frame, &status))?;
+
+        // if let (YggEvent::Success, Some(since)) = (&ygg, success_since) {
+        //     if since.elapsed() > Duration::from_millis(1000) {
+        //         on_main_page = true;
+        //     }
+        // }
+ 
+        if let Some(until) = nudge_until {
+            if Instant::now() > until {
+                nudge_until = None;
+            }
+        }
+ 
+        let (status, hint) = if nudge_until.is_some() {
+            ("Still working, hang tight...".to_string(), String::new())
+        } else {
+            view_for(&ygg)
+        };
+ 
+        terminal.draw(|frame| {
+            if on_main_page {
+                // TODO: swap in your real main-page render call here
+                ui::home::draw_home(frame, frame.area(), &mut home_screen);
+            } else {
+                ui::landing::render(frame, radio_on, glitch_frame, &status, &hint);
+            }
+        })?;
+
 
         // radio blink
         if last_blink.elapsed() >= Duration::from_millis(500) {
@@ -60,23 +131,43 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                 if key_event.code == crossterm::event::KeyCode::Char('q') {
                     break Ok(());
                 }
-                if key_event.code == crossterm::event::KeyCode::Enter {
-                    if connectivity::internet_connection::has_internet() {
-                        status = String::from("Internet connection found!");
-                        terminal.draw(|frame| {
-                            ui::landing::render(frame, radio_on, glitch_frame, &status)
-                        })?;
-
-                        let tx = tx.clone();
-
-                        runtime.spawn(async move {
-                            connectivity::yggdrasil::check_yggdrasil(&tx).await;
-                        });
-                    } else {
-                        status = String::from("Internet connection not found!");
-                        terminal.draw(|frame| {
-                            ui::landing::render(frame, radio_on, glitch_frame, &status)
-                        })?;
+                if on_main_page {
+                    match key_event.code {
+                        crossterm::event::KeyCode::Down => home_screen.select_next(),
+                        crossterm::event::KeyCode::Up => home_screen.select_previous(),
+                        crossterm::event::KeyCode::Enter => {
+                            // e.g. match home_screen.selected_label() { "EXIT NODE" => ..., _ => {} }
+                        }
+                        _ => {}
+                    }
+                }
+                else {
+                    if key_event.code == crossterm::event::KeyCode::Enter {
+                        match ygg {
+                            YggEvent::Running => on_main_page = true,
+                            YggEvent::Failed(_) => {
+                                // Same internet-check block, copied again here
+                                // (not shared as a function) for the retry path.
+                                if connectivity::internet_connection::has_internet() {
+                                    ygg = YggEvent::Checking;
+                                    let tx = tx.clone();
+                                    runtime.spawn(async move {
+                                        connectivity::yggdrasil::check_yggdrasil(&tx).await;
+                                    });
+                                } else {
+                                    ygg = YggEvent::Failed(String::from(
+                                        "Internet connection not found!",
+                                    ));
+                                }
+                            }
+                            YggEvent::Checking
+                            | YggEvent::NotFound
+                            | YggEvent::Downloading { .. }
+                            | YggEvent::Installing => {
+                                nudge_until = Some(Instant::now() + Duration::from_millis(800));
+                            }
+                            YggEvent::Success => on_main_page = true // ignored — auto-advances on its own
+                        }
                     }
                 }
             }
