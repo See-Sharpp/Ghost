@@ -10,9 +10,17 @@ edition = "2021"
 color-eyre = "0.6.5"
 crossterm = "0.29.0"
 ratatui = "0.30.2"
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 reqwest = { version = "0.13.4", features = ["blocking", "json"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
+rand = "0.10.2"
+hkdf = "0.13.0"
+sha2 = "0.11.0"
+chacha20poly1305 = { version = "0.10", features = ["rand_core"] }
+aead = { version = "0.5", features = ["getrandom"] }
+
+
 
 
 # Read the optimization guideline for more details: https://ratatui.rs/recipes/apps/release-your-app/#optimizations
