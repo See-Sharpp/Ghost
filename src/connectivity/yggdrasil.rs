@@ -2,9 +2,9 @@ use reqwest;
 use serde::Deserialize;
 use std::error::Error;
 use std::process;
+use std::process::Stdio;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
-use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 
 #[derive(Deserialize)]
@@ -35,16 +35,16 @@ pub enum YggEvent {
 
 pub async fn check_yggdrasil(tx: &Sender<YggEvent>) {
     let _ = tx.send(YggEvent::Checking);
- 
+
     if is_service_running() {
         let _ = tx.send(YggEvent::Running);
         return;
     }
- 
+
     let _ = tx.send(YggEvent::NotFound);
- 
+
     let result = tokio::time::timeout(Duration::from_secs(20), download_and_install(tx)).await;
- 
+
     match result {
         Ok(Ok(())) => {
             let _ = tx.send(YggEvent::Success);
@@ -67,26 +67,26 @@ async fn get_yggdrasil_url() -> Result<String, Box<dyn Error>> {
         .send()
         .await?
         .error_for_status()?;
- 
+
     let release: Release = response.json().await?;
- 
+
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
- 
+
     let asset = release.assets.iter().find(|asset| match (os, arch) {
         ("macos", "aarch64") => asset.name.contains("macos-arm64"),
         ("macos", "x86_64") => asset.name.contains("macos-amd64"),
- 
+
         ("windows", "x86_64") => asset.name.contains("x64.msi"),
         ("windows", "x86") => asset.name.contains("x86.msi"),
         ("windows", "aarch64") => asset.name.contains("arm64.msi"),
- 
+
         ("linux", "x86_64") => asset.name.contains("amd64.deb"),
         ("linux", "aarch64") => asset.name.contains("arm64.deb"),
- 
+
         _ => false,
     });
- 
+
     match asset {
         Some(asset) => Ok(asset.browser_download_url.clone()),
         None => Err(format!("No downloadable assets found for {} {}", os, arch).into()),
@@ -97,7 +97,7 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
     let url = get_yggdrasil_url().await?;
     let file_name = url.split('/').last().ok_or("Invalid download URL")?;
     let download_path = std::env::temp_dir().join(file_name);
- 
+
     let client = reqwest::Client::new();
     let mut response = client
         .get(&url)
@@ -105,13 +105,13 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
         .send()
         .await?
         .error_for_status()?;
- 
+
     let total = response.content_length();
     let mut downloaded: u64 = 0;
     let mut last_sent = Instant::now();
- 
+
     let mut file = tokio::fs::File::create(&download_path).await?;
- 
+
     while let Some(chunk) = response.chunk().await? {
         downloaded += chunk.len() as u64;
         file.write_all(&chunk).await?;
@@ -122,29 +122,29 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
     }
     file.flush().await?;
     let _ = tx.send(YggEvent::Downloading { downloaded, total });
- 
+
     #[cfg(target_os = "linux")]
     {
         let _ = tx.send(YggEvent::Installing);
         let path_str = download_path.to_str().ok_or("invalid path")?;
- 
+
         let output = process::Command::new("pkexec")
             .args(["/usr/bin/ghost-tui-helper", "install-deb", path_str])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()?;
- 
+
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("Helper install failed: {}", stderr).into());
         }
- 
+
         if !is_service_running() {
             return Err("Install finished but the service didn't start".into());
         }
     }
- 
+
     #[cfg(target_os = "macos")]
     {
         process::Command::new("open")
@@ -153,10 +153,10 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
- 
+
         let _ = tx.send(YggEvent::Installing);
     }
- 
+
     #[cfg(target_os = "windows")]
     {
         process::Command::new("cmd")
@@ -170,10 +170,10 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
- 
+
         let _ = tx.send(YggEvent::Installing);
     }
- 
+
     Ok(())
 }
 

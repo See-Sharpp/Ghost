@@ -1,2 +1,2 @@
-pub mod landing;
 pub mod home;
+pub mod landing;

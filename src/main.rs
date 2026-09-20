@@ -1,8 +1,8 @@
+use connectivity::yggdrasil::YggEvent;
 use ratatui::DefaultTerminal;
 use std::string::String;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use connectivity::yggdrasil::YggEvent;
 
 mod connectivity;
 mod ui;
@@ -38,7 +38,10 @@ fn view_for(ygg: &YggEvent) -> (String, String) {
             };
             (text, String::new())
         }
-        YggEvent::Success => ("Yggdrasil installed \u{2713}".into(), "[ Enter ] Continue".into()),
+        YggEvent::Success => (
+            "Yggdrasil installed \u{2713}".into(),
+            "[ Enter ] Continue".into(),
+        ),
         YggEvent::Failed(e) => (format!("Error: {e}"), "[ Enter ] Retry".into()),
     }
 }
@@ -47,14 +50,14 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut radio_on = true;
     let mut last_blink = Instant::now();
     let mut home_screen = ui::home::HomeScreen::new();
- 
+
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
     let (tx, rx) = mpsc::channel::<YggEvent>();
- 
+
     let mut ygg = YggEvent::Checking;
     let mut nudge_until: Option<Instant> = None;
-    let mut success_since: Option<Instant> = None;
+    let mut _success_since: Option<Instant> = None;
     let mut on_main_page = false;
 
     // Clear any pending input events from cargo run
@@ -72,7 +75,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     loop {
         while let Ok(event) = rx.try_recv() {
             if let YggEvent::Success = event {
-                success_since = Some(Instant::now());
+                _success_since = Some(Instant::now());
             }
             ygg = event;
         }
@@ -82,28 +85,32 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
         //         on_main_page = true;
         //     }
         // }
- 
+
         if let Some(until) = nudge_until {
             if Instant::now() > until {
                 nudge_until = None;
             }
         }
- 
+
         let (status, hint) = if nudge_until.is_some() {
             ("Still working, hang tight...".to_string(), String::new())
         } else {
             view_for(&ygg)
         };
- 
+
         terminal.draw(|frame| {
             if on_main_page {
-                // TODO: swap in your real main-page render call here
-                ui::home::draw_home(frame, frame.area(), &mut home_screen);
+                ui::home::draw_home(
+                    frame,
+                    frame.area(),
+                    &mut home_screen,
+                    radio_on,
+                    glitch_frame,
+                );
             } else {
                 ui::landing::render(frame, radio_on, glitch_frame, &status, &hint);
             }
         })?;
-
 
         // radio blink
         if last_blink.elapsed() >= Duration::from_millis(500) {
@@ -128,20 +135,35 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
 
         if crossterm::event::poll(Duration::from_millis(50))? {
             if let crossterm::event::Event::Key(key_event) = crossterm::event::read()? {
+                if key_event.kind == crossterm::event::KeyEventKind::Release {
+                    continue;
+                }
                 if key_event.code == crossterm::event::KeyCode::Char('q') {
                     break Ok(());
                 }
                 if on_main_page {
                     match key_event.code {
-                        crossterm::event::KeyCode::Down => home_screen.select_next(),
-                        crossterm::event::KeyCode::Up => home_screen.select_previous(),
+                        crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
+                            home_screen.select_next();
+                        }
+                        crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
+                            home_screen.select_previous();
+                        }
+                        crossterm::event::KeyCode::Char('1') => home_screen.select_index(0),
+                        crossterm::event::KeyCode::Char('2') => home_screen.select_index(1),
+                        crossterm::event::KeyCode::Char('3') => home_screen.select_index(2),
+                        crossterm::event::KeyCode::Char('4') => home_screen.select_index(3),
+                        crossterm::event::KeyCode::Char('5') => home_screen.select_index(4),
                         crossterm::event::KeyCode::Enter => {
-                            // e.g. match home_screen.selected_label() { "EXIT NODE" => ..., _ => {} }
+                            if home_screen.selected_label() == "EXIT NODE" {
+                                break Ok(());
+                            } else {
+                                home_screen.activate_current();
+                            }
                         }
                         _ => {}
                     }
-                }
-                else {
+                } else {
                     if key_event.code == crossterm::event::KeyCode::Enter {
                         match ygg {
                             YggEvent::Running => on_main_page = true,
@@ -166,7 +188,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                             | YggEvent::Installing => {
                                 nudge_until = Some(Instant::now() + Duration::from_millis(800));
                             }
-                            YggEvent::Success => on_main_page = true // ignored — auto-advances on its own
+                            YggEvent::Success => on_main_page = true, // ignored — auto-advances on its own
                         }
                     }
                 }
