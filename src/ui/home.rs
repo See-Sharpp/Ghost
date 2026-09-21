@@ -75,6 +75,9 @@ const GHOST_LOGO_W: u16 = 43;
 // 2-row fallback for terminals too narrow for the big logo (19 columns).
 const GHOST_LOGO_SMALL: [&str; 2] = ["█▀▀ █ █ █▀█ █▀▀ ▀█▀", "█▄█ █▀█ █▄█ ▄▄█  █ "];
 
+const WORDS_LABEL: &str = "WORDS";
+const WORD_GAP: usize = 2;
+
 pub struct MenuItem {
     pub id: &'static str,
     pub name: &'static str,
@@ -85,6 +88,7 @@ pub struct HomeScreen {
     pub menu_items: Vec<MenuItem>,
     pub selected: usize,
     pub message: String,
+    pub words: Vec<String>,
 }
 
 impl HomeScreen {
@@ -119,7 +123,12 @@ impl HomeScreen {
             ],
             selected: 0,
             message: "awaiting input".to_string(),
+            words: Vec::new(),
         }
+    }
+
+    pub fn set_words(&mut self, words: Vec<String>) {
+        self.words = words;
     }
 
     pub fn select_next(&mut self) {
@@ -358,16 +367,26 @@ fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radi
     } else {
         Hero::Hidden
     };
-    let hero_h: u16 = match hero {
+     let base_h: u16 = match hero {
         Hero::Big => 18,
         Hero::Small => 14,
         Hero::Hidden => 0,
     };
-    if hero_h > area.height {
+    if base_h > area.height {
         hero = Hero::Hidden;
     }
 
-    // No room for the hero → the card takes the stage on its own, centred.
+    let mut word_rows = words_block(&app.words, hero_w.min(GHOST_LOGO_W) as usize);
+    if hero == Hero::Hidden || base_h + word_rows.len() as u16 + 1 > area.height {
+        word_rows.clear();
+    }
+    let words_h = if word_rows.is_empty() {
+        0
+    } else {
+        word_rows.len() as u16 + 1
+    };
+    let hero_h = base_h + words_h;
+
     let (hero_x, card_x, card_w) = if hero == Hero::Hidden {
         let w = usable.min(CARD_MAX_W);
         (0, stage.x + (stage.w - w) / 2, w)
@@ -395,12 +414,18 @@ fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radi
             Rect::new(hero_x, top(hero_h), hero_w, hero_h),
             hero,
             glitch_frame,
+            &word_rows,
         );
     }
 }
 
-fn draw_hero(f: &mut Frame, area: Rect, hero: Hero, glitch_frame: u8) {
+fn draw_hero(f: &mut Frame, area: Rect, hero: Hero, glitch_frame: u8, words: &[Line<'static>]) {
     let logo_h = if hero == Hero::Big { 6 } else { 2 };
+    let words_h = if words.is_empty() {
+        0
+    } else {
+        words.len() as u16 + 1 // label + word lines
+    };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -411,6 +436,7 @@ fn draw_hero(f: &mut Frame, area: Rect, hero: Hero, glitch_frame: u8) {
             Constraint::Length(2),      // tagline
             Constraint::Length(1),      // gap
             Constraint::Length(6),      // stats (3 rows + 3 rules)
+            Constraint::Length(words_h)
         ])
         .split(area);
 
@@ -458,6 +484,42 @@ fn draw_hero(f: &mut Frame, area: Rect, hero: Hero, glitch_frame: u8) {
         ]),
         rows[6],
     );
+    if !words.is_empty() {
+        let mut lines = vec![Line::from(Span::styled(WORDS_LABEL, fg(TEXT_DIM)))];
+        lines.extend(words.iter().cloned());
+        f.render_widget(Paragraph::new(lines), rows[7]);
+    }
+}
+
+fn words_block(words: &[String], width: usize) -> Vec<Line<'static>> {
+    let mut rows: Vec<Vec<&str>> = Vec::new();
+    let mut used = 0;
+    for word in words {
+        let len = word.chars().count();
+        match rows.last_mut() {
+            Some(row) if used + WORD_GAP + len <= width => {
+                row.push(word.as_str());
+                used += WORD_GAP + len;
+            }
+            _ => {
+                rows.push(vec![word.as_str()]);
+                used = len;
+            }
+        }
+    }
+
+    rows.into_iter()
+        .map(|row| {
+            let mut spans = Vec::new();
+            for (i, word) in row.into_iter().enumerate() {
+                if i > 0 {
+                    spans.push(Span::raw(" ".repeat(WORD_GAP)));
+                }
+                spans.push(Span::styled(word.to_string(), bold(CYBER_WHITE)));
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 fn stat_line(label: &str, value: &str, value_style: Style, width: usize) -> Line<'static> {

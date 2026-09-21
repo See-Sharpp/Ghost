@@ -1,4 +1,3 @@
-use reqwest;
 use serde::Deserialize;
 use std::error::Error;
 use std::process;
@@ -21,6 +20,9 @@ struct Asset {
 const APPLICATION_NAME: &str = "yggdrasil";
 const YGGDRASIL_URL: &str =
     "https://api.github.com/repos/yggdrasil-network/yggdrasil-go/releases/latest";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const API_TIMEOUT: Duration = Duration::from_secs(15);
+const STALL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 pub enum YggEvent {
@@ -36,34 +38,43 @@ pub enum YggEvent {
 pub async fn check_yggdrasil(tx: &Sender<YggEvent>) {
     let _ = tx.send(YggEvent::Checking);
 
-    if is_service_running() {
+    let event = if service_running().await {
+        YggEvent::Running
+    } else {
+        YggEvent::NotFound
+    };
+    let _ = tx.send(event);
+}
+
+pub async fn install_yggdrasil(tx: &Sender<YggEvent>) {
+    if service_running().await {
         let _ = tx.send(YggEvent::Running);
         return;
     }
-
-    let _ = tx.send(YggEvent::NotFound);
-
-    let result = tokio::time::timeout(Duration::from_secs(20), download_and_install(tx)).await;
-
-    match result {
-        Ok(Ok(())) => {
-            let _ = tx.send(YggEvent::Success);
-        }
-        Ok(Err(e)) => {
-            let _ = tx.send(YggEvent::Failed(e.to_string()));
-        }
-        Err(_) => {
-            let _ = tx.send(YggEvent::Failed(
-                "Download timed out — check your connection".into(),
-            ));
-        }
+    let online = tokio::task::spawn_blocking(super::internet_connection::has_internet)
+        .await
+        .unwrap_or(false);
+    if !online {
+        let _ = tx.send(YggEvent::Failed("Internet connection not found!".into()));
+        return;
     }
+
+    let _ = tx.send(YggEvent::Downloading {
+        downloaded: 0,
+        total: None,
+    });
+
+    let event = match download_and_install(tx).await {
+        Ok(()) => YggEvent::Success,
+        Err(e) => YggEvent::Failed(e.to_string()),
+    };
+    let _ = tx.send(event);
 }
 
-async fn get_yggdrasil_url() -> Result<String, Box<dyn Error>> {
-    let response = reqwest::Client::new()
+async fn get_yggdrasil_url(client: &reqwest::Client) -> Result<String, Box<dyn Error>> {
+    let response = client
         .get(YGGDRASIL_URL)
-        .header("User-Agent", "ghost-tui")
+        .timeout(API_TIMEOUT)
         .send()
         .await?
         .error_for_status()?;
@@ -94,17 +105,16 @@ async fn get_yggdrasil_url() -> Result<String, Box<dyn Error>> {
 }
 
 async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error>> {
-    let url = get_yggdrasil_url().await?;
-    let file_name = url.split('/').last().ok_or("Invalid download URL")?;
+    let client = reqwest::Client::builder()
+        .user_agent("ghost-tui")
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()?;
+
+    let url = get_yggdrasil_url(&client).await?;
+    let file_name = url.rsplit('/').next().ok_or("Invalid download URL")?;
     let download_path = std::env::temp_dir().join(file_name);
 
-    let client = reqwest::Client::new();
-    let mut response = client
-        .get(&url)
-        .header("User-Agent", "ghost-tui")
-        .send()
-        .await?
-        .error_for_status()?;
+    let mut response = client.get(&url).send().await?.error_for_status()?;
 
     let total = response.content_length();
     let mut downloaded: u64 = 0;
@@ -112,7 +122,13 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
 
     let mut file = tokio::fs::File::create(&download_path).await?;
 
-    while let Some(chunk) = response.chunk().await? {
+    loop {
+        let chunk = tokio::time::timeout(STALL_TIMEOUT, response.chunk())
+            .await
+            .map_err(|_| "Download stalled — check your connection")??;
+
+        let Some(chunk) = chunk else { break };
+
         downloaded += chunk.len() as u64;
         file.write_all(&chunk).await?;
         if last_sent.elapsed().as_millis() > 200 {
@@ -127,21 +143,20 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
     {
         let _ = tx.send(YggEvent::Installing);
         let path_str = download_path.to_str().ok_or("invalid path")?;
-
-        let output = process::Command::new("pkexec")
+        let output = tokio::process::Command::new("pkexec")
             .args(["/usr/bin/ghost-tui-helper", "install-deb", path_str])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()?;
+            .output()
+            .await;
 
+        let _ = tokio::fs::remove_file(&download_path).await;
+
+        let output = output?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("Helper install failed: {}", stderr).into());
-        }
-
-        if !is_service_running() {
-            return Err("Install finished but the service didn't start".into());
         }
     }
 
@@ -174,7 +189,39 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
         let _ = tx.send(YggEvent::Installing);
     }
 
+    let max_wait = if cfg!(target_os = "linux") {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(300)
+    };
+    if !wait_for_service(max_wait).await {
+        return Err(if cfg!(target_os = "linux") {
+            "Install finished but the service didn't start".into()
+        } else {
+            "Yggdrasil isn't running yet - finish the installer, then retry".into()
+        });
+    }
+
     Ok(())
+}
+
+async fn wait_for_service(max_wait: Duration) -> bool {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        if service_running().await {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn service_running() -> bool {
+    tokio::task::spawn_blocking(is_service_running)
+        .await
+        .unwrap_or(false)
 }
 
 pub fn is_service_running() -> bool {
