@@ -4,6 +4,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod connectivity;
+mod encryption;
 mod ui;
 mod utils;
 
