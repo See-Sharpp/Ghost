@@ -75,8 +75,8 @@ const GHOST_LOGO_W: u16 = 43;
 // 2-row fallback for terminals too narrow for the big logo (19 columns).
 const GHOST_LOGO_SMALL: [&str; 2] = ["█▀▀ █ █ █▀█ █▀▀ ▀█▀", "█▄█ █▀█ █▄█ ▄▄█  █ "];
 
-const WORDS_LABEL: &str = "WORDS";
-const WORD_GAP: usize = 2;
+// const WORDS_LABEL: &str = "WORDS";
+// const WORD_GAP: usize = 2;
 
 pub struct MenuItem {
     pub id: &'static str,
@@ -207,6 +207,7 @@ fn lerp(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
 
 /// (face, shadow) colours for the big logo. `glitch_frame` swaps the palette.
 fn logo_tones(glitch_frame: u8) -> (Color, Color) {
+
     match glitch_frame {
         1 => (CYBER_BLUE, Color::Rgb(20, 70, 140)),
         2 => (NEON_PINK, DIM_PINK),
@@ -341,10 +342,6 @@ enum Hero {
 }
 
 fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radio_on: bool) {
-    // Three vertical densities so the card is never clipped:
-    //   roomy   – 3 rows per item, selected row is a boxed bar (needs 2 spare rows)
-    //   compact – 2 rows per item, selected row is a one-line bar
-    //   tight   – 1 row per item
     let (item_h, card_h): (u16, u16) = match area.height {
         26.. => (3, 24),
         17..=25 => (2, 17),
@@ -367,24 +364,17 @@ fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radi
     } else {
         Hero::Hidden
     };
-     let base_h: u16 = match hero {
-        Hero::Big => 18,
-        Hero::Small => 14,
+    let base_h: u16 = match hero {
+        Hero::Big => 18,   // 12 + logo_h(6)
+        Hero::Small => 14, // 12 + logo_h(2)
         Hero::Hidden => 0,
     };
     if base_h > area.height {
         hero = Hero::Hidden;
     }
 
-    let mut word_rows = words_block(&app.words, hero_w.min(GHOST_LOGO_W) as usize);
-    if hero == Hero::Hidden || base_h + word_rows.len() as u16 + 1 > area.height {
-        word_rows.clear();
-    }
-    let words_h = if word_rows.is_empty() {
-        0
-    } else {
-        word_rows.len() as u16 + 1
-    };
+    let has_words = !app.words.is_empty();
+    let words_h: u16 = if has_words && hero != Hero::Hidden { 1 } else { 0 };
     let hero_h = base_h + words_h;
 
     let (hero_x, card_x, card_w) = if hero == Hero::Hidden {
@@ -414,29 +404,67 @@ fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radi
             Rect::new(hero_x, top(hero_h), hero_w, hero_h),
             hero,
             glitch_frame,
-            &word_rows,
+            radio_on,
+            &app.words,
         );
     }
 }
 
-fn draw_hero(f: &mut Frame, area: Rect, hero: Hero, glitch_frame: u8, words: &[Line<'static>]) {
+fn words_line(words: &[String], radio_on: bool, max_width: usize) -> Line<'static> {
+    if words.is_empty() {
+        return Line::from("");
+    }
+
+    const PREFIX: &str = "> ";
+    const SEP: &str = " · ";
+    let reserve = 2; // trailing space + cursor glyph
+
+    let mut included: Vec<&String> = Vec::new();
+    let mut used = PREFIX.chars().count();
+    for (i, w) in words.iter().enumerate() {
+        let add = w.chars().count() + if i > 0 { SEP.chars().count() } else { 0 };
+        if !included.is_empty() && used + add + reserve > max_width {
+            break;
+        }
+        used += add;
+        included.push(w);
+    }
+
+    let mut spans = vec![Span::styled(PREFIX, bold(NEON_CYAN))];
+    for (i, word) in included.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(SEP, fg(TEXT_DIM)));
+        }
+        spans.push(Span::styled(word.to_uppercase(), bold(CYBER_WHITE)));
+    }
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(
+        "█",
+        if radio_on { bold(NEON_CYAN) } else { fg(TEXT_DIM) },
+    ));
+    Line::from(spans)
+}
+
+fn draw_hero(
+    f: &mut Frame,
+    area: Rect,
+    hero: Hero,
+    glitch_frame: u8,
+    radio_on: bool,
+    words: &[String],
+) {
     let logo_h = if hero == Hero::Big { 6 } else { 2 };
-    let words_h = if words.is_empty() {
-        0
-    } else {
-        words.len() as u16 + 1 // label + word lines
-    };
+    let words_h: u16 = if words.is_empty() { 0 } else { 1 };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),      // eyebrow
-            Constraint::Length(1),      // gap
+            Constraint::Length(3),      // gap (was 2)
             Constraint::Length(logo_h), // logo
-            Constraint::Length(1),      // gap
+            Constraint::Length(3),      // gap (was 2)
             Constraint::Length(2),      // tagline
-            Constraint::Length(1),      // gap
-            Constraint::Length(6),      // stats (3 rows + 3 rules)
-            Constraint::Length(words_h)
+            Constraint::Length(3),      // gap (was 2)
+            Constraint::Length(words_h),
         ])
         .split(area);
 
@@ -457,79 +485,84 @@ fn draw_hero(f: &mut Frame, area: Rect, hero: Hero, glitch_frame: u8, words: &[L
             .map(|row| Line::from(Span::styled(*row, bold(face))))
             .collect()
     };
-    f.render_widget(Paragraph::new(logo), rows[2]);
+
+    let logo_area = match glitch_frame {
+        1 => Rect {
+            x: rows[2].x.saturating_sub(1),
+            y: rows[2].y,
+            width: rows[2].width,
+            height: rows[2].height,
+        },
+        2 => Rect {
+            x: rows[2].x.saturating_add(2),
+            y: rows[2].y,
+            width: rows[2].width.saturating_sub(2),
+            height: rows[2].height,
+        },
+        3 => Rect {
+            x: rows[2].x.saturating_add(1),
+            y: rows[2].y.saturating_add(1),
+            width: rows[2].width.saturating_sub(1),
+            height: rows[2].height.saturating_sub(1),
+        },
+        _ => rows[2],
+    };
+
+    f.render_widget(Paragraph::new(logo), logo_area);
 
     f.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(
-                "A quiet place for loud signals.",
+                "Share these words with a friend",
                 fg(TEXT_SOFT),
             )),
-            Line::from(Span::styled("Choose your entry point.", fg(TEXT_SOFT))),
+            Line::from(Span::styled("to connect on Ghost Network.", fg(TEXT_SOFT))),
         ]),
         rows[4],
     );
 
     // Stats table: labels left, values right-aligned to the table edge.
-    let w = area.width.min(GHOST_LOGO_W) as usize;
-    let divider = || Line::from(Span::styled("─".repeat(w), fg(RULE_SOFT)));
-    f.render_widget(
-        Paragraph::new(vec![
-            stat_line("NODE", "GHOST-07", bold(CYBER_WHITE), w),
-            divider(),
-            stat_line("UPTIME", "99.97%", bold(CYBER_WHITE), w),
-            divider(),
-            stat_line("ENCRYPTION", "ACTIVE", bold(NEON_CYAN), w),
-            divider(),
-        ]),
-        rows[6],
-    );
+    // let w = area.width.min(GHOST_LOGO_W) as usize;
+    // let divider = || Line::from(Span::styled("─".repeat(w), fg(RULE_SOFT)));
     if !words.is_empty() {
-        let mut lines = vec![Line::from(Span::styled(WORDS_LABEL, fg(TEXT_DIM)))];
-        lines.extend(words.iter().cloned());
-        f.render_widget(Paragraph::new(lines), rows[7]);
+        let max_width = area.width.min(GHOST_LOGO_W) as usize;
+        f.render_widget(
+            Paragraph::new(words_line(words, radio_on, max_width)),
+            rows[6],
+        );
     }
 }
 
-fn words_block(words: &[String], width: usize) -> Vec<Line<'static>> {
-    let mut rows: Vec<Vec<&str>> = Vec::new();
-    let mut used = 0;
-    for word in words {
-        let len = word.chars().count();
-        match rows.last_mut() {
-            Some(row) if used + WORD_GAP + len <= width => {
-                row.push(word.as_str());
-                used += WORD_GAP + len;
-            }
-            _ => {
-                rows.push(vec![word.as_str()]);
-                used = len;
-            }
-        }
-    }
+// fn words_block(words: &[String], width: usize) -> Vec<Line<'static>> {
+//     let mut rows: Vec<Vec<&str>> = Vec::new();
+//     let mut used = 0;
+//     for word in words {
+//         let len = word.chars().count();
+//         match rows.last_mut() {
+//             Some(row) if used + WORD_GAP + len <= width => {
+//                 row.push(word.as_str());
+//                 used += WORD_GAP + len;
+//             }
+//             _ => {
+//                 rows.push(vec![word.as_str()]);
+//                 used = len;
+//             }
+//         }
+//     }
 
-    rows.into_iter()
-        .map(|row| {
-            let mut spans = Vec::new();
-            for (i, word) in row.into_iter().enumerate() {
-                if i > 0 {
-                    spans.push(Span::raw(" ".repeat(WORD_GAP)));
-                }
-                spans.push(Span::styled(word.to_string(), bold(CYBER_WHITE)));
-            }
-            Line::from(spans)
-        })
-        .collect()
-}
-
-fn stat_line(label: &str, value: &str, value_style: Style, width: usize) -> Line<'static> {
-    let gap = width.saturating_sub(label.chars().count() + value.chars().count());
-    Line::from(vec![
-        Span::styled(label.to_string(), fg(TEXT_DIM)),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(value.to_string(), value_style),
-    ])
-}
+//     rows.into_iter()
+//         .map(|row| {
+//             let mut spans = Vec::new();
+//             for (i, word) in row.into_iter().enumerate() {
+//                 if i > 0 {
+//                     spans.push(Span::raw(" ".repeat(WORD_GAP)));
+//                 }
+//                 spans.push(Span::styled(word.to_string(), bold(CYBER_WHITE)));
+//             }
+//             Line::from(spans)
+//         })
+//         .collect()
+// }
 
 fn draw_card(f: &mut Frame, area: Rect, app: &HomeScreen, radio_on: bool, item_h: u16) {
     let card = Block::default()
