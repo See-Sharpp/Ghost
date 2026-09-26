@@ -4,6 +4,8 @@ use std::error::Error;
 use std::process;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
+use serde_hjson;
+use crate::connectivity::peer_list::get_peer_list;
 
 #[derive(Deserialize)]
 struct Release {
@@ -22,6 +24,7 @@ const YGGDRASIL_URL: &str =
 pub async fn check_yggdrasil(tx: &std::sync::mpsc::Sender<String>) {
     let _ = tx.send(String::from("Checking Yggdrasil service..."));
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    
 
     if is_service_running() {
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
@@ -168,4 +171,25 @@ pub fn is_service_running() -> bool {
             .unwrap_or(false);
         process_status
     }
+}
+
+pub fn check_yggdrasil_conf() -> Option<Vec<serde_hjson::Value>>{
+    #[cfg(target_os = "macos")]
+    let path = "/etc/yggdrasil.conf";
+
+    #[cfg(target_os = "windows")]
+    let path = r"C:\ProgramData\Yggdrasil\yggdrasil.conf";
+
+    #[cfg(target_os = "linux")]
+    let path = "/etc/yggdrasil/yggdrasil.conf";
+
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| serde_hjson::de::from_str::<serde_hjson::Value>(&contents).ok())
+        .and_then(|config| config.find("Peers").cloned())
+        .and_then(|peers| peers.as_array().cloned())
+        .filter(|peers_vec| !peers_vec.is_empty())
+}
+pub fn add_yggdrasil_peers(){
+
 }

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "A command line TUI application for direct P2P connection via ygk"
 authors = ["Yash Solanki <yashvsolanki81@gmail.com>"]
 license = "MIT"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 color-eyre = "0.6.5"
@@ -19,6 +19,8 @@ hkdf = "0.13.0"
 sha2 = "0.11.0"
 chacha20poly1305 = { version = "0.10", features = ["rand_core"] }
 aead = { version = "0.5", features = ["getrandom"] }
+serde-hjson = "1.1.0"
+
 
 
 
