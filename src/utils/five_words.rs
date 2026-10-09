@@ -82,7 +82,6 @@ impl Store {
             .collect()
     }
 
-
     pub fn pick_unique(n: usize) -> Vec<&'static str> {
         let list = Self::words();
         let mut rng = rand::rng();

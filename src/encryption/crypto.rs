@@ -2,7 +2,7 @@ use aead::{AeadCore, OsRng};
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use hkdf::Hkdf;
-use rand::{RngExt, rng};
+use rand::{rng, RngExt};
 use sha2::Sha256;
 use x25519_dalek::{EphemeralSecret, PublicKey};
 

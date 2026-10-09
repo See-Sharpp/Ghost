@@ -169,7 +169,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                                 Err(e) => home_screen.message = format!("words unavailable: {e}"),
                             }
                             on_main_page = true;
-                        },
+                        }
                         YggEvent::NotFound | YggEvent::Failed(_) => {
                             ygg = YggEvent::Downloading {
                                 downloaded: 0,
