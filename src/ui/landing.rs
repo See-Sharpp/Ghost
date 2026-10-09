@@ -1,15 +1,18 @@
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    widgets::{Block, BorderType, Borders, Paragraph},
     Frame,
+    layout::{Alignment, Constraint, Direction, Layout},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Paragraph},
+};
+
+use super::home::{
+    CP_CYAN, CP_RED, CP_RED_DIM, CP_YELLOW, app_frame, glitch_logo, hud_corners, meter,
 };
 
 const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";
-const CONTINUE: &str = "[ Enter ] Continue";
 const QUIT: &str = "[ Q ] Quit";
 
-const HEADER: &str = " GHOST NETWORK TERMINAL";
 const VERSION: &str = "v0.1.0 ";
 
 const LOGO: &str = r#"
@@ -21,64 +24,20 @@ const LOGO: &str = r#"
          ╚═════╝  ╚═╝  ╚═╝  ╚═════╝  ╚══════╝    ╚═╝
         "#;
 
-const NEON_CYAN: Color = Color::Rgb(0, 255, 255);
-const NEON_PINK: Color = Color::Rgb(255, 0, 170);
-const NEON_PURPLE: Color = Color::Rgb(170, 0, 255);
-const DARK_BG: Color = Color::Rgb(20, 12, 32);
-const NEON_YELLOW: Color = Color::Rgb(255, 220, 0);
-const NEON_RED: Color = Color::Rgb(255, 55, 55);
-const NEON_GREEN: Color = Color::Rgb(0, 255, 140);
-const CYBER_BLUE: Color = Color::Rgb(40, 130, 255);
-const HOT_ORANGE: Color = Color::Rgb(255, 120, 40);
-const DEEP_PURPLE: Color = Color::Rgb(70, 20, 110);
-const CYBER_WHITE: Color = Color::Rgb(220, 255, 255);
+/// `continue_hint` comes from `view_for()` in main each frame — pass
+/// "" to hide the Enter hint entirely (e.g. while Checking/Downloading).
+pub fn render(
+    frame: &mut Frame,
+    radio_on: bool,
+    glitch_frame: u8,
+    status: &str,
+    continue_hint: &str,
+) {
+    let inner_area = app_frame(frame, frame.area());
 
-pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &String) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(DARK_BG))
-        .border_type(BorderType::Double)
-        .border_style(Style::default().fg(NEON_CYAN));
-
-    let terminal_area = frame.area();
-
-    let outer_layout = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(5),
-            Constraint::Percentage(90),
-            Constraint::Percentage(5),
-        ])
-        .split(terminal_area);
-
-    let vertical_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(5),
-            Constraint::Percentage(90),
-            Constraint::Percentage(5),
-        ])
-        .split(outer_layout[1]);
-
-    let area = vertical_layout[1];
-    let inner_area = block.inner(area);
-
-    let logo_color = match glitch_frame {
-        1 => NEON_CYAN,
-        2 => CYBER_BLUE,
-        3 => NEON_PURPLE,
-        _ => NEON_PINK,
-    };
-
-    let ghost_logo = Paragraph::new(LOGO)
+    let ghost_tagline = Paragraph::new(TAGLINE)
         .alignment(Alignment::Center)
-        .style(Style::default().fg(logo_color).add_modifier(Modifier::BOLD));
-
-    let ghost_tagline = Paragraph::new(TAGLINE).alignment(Alignment::Center).style(
-        Style::default()
-            .fg(NEON_YELLOW)
-            .add_modifier(Modifier::BOLD),
-    );
+        .style(Style::default().fg(CP_CYAN).add_modifier(Modifier::BOLD));
 
     let connect_text = if radio_on {
         format!("◉  {}", status)
@@ -90,33 +49,33 @@ pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &Stri
         .alignment(Alignment::Center)
         .style(
             Style::default()
-                .fg(if radio_on { NEON_GREEN } else { HOT_ORANGE })
+                .fg(if radio_on { CP_CYAN } else { CP_YELLOW })
                 .add_modifier(Modifier::BOLD),
         )
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_type(BorderType::Double)
-                .border_style(Style::default().fg(NEON_CYAN)),
+                .border_type(BorderType::Plain)
+                .border_style(Style::default().fg(CP_RED_DIM)),
         );
 
-    let ghost_continue = Paragraph::new(CONTINUE)
+    // Dynamic — empty string renders as blank, so the hint only ever
+    // appears when Enter is actually wired up to do something.
+    let ghost_continue = Paragraph::new(continue_hint)
         .alignment(Alignment::Center)
-        .style(Style::default().fg(NEON_PURPLE));
+        .style(Style::default().fg(CP_YELLOW).add_modifier(Modifier::BOLD));
 
     let ghost_quit = Paragraph::new(QUIT)
         .alignment(Alignment::Center)
-        .style(Style::default().fg(NEON_RED));
+        .style(Style::default().fg(CP_RED));
 
-    let header = Paragraph::new(HEADER).alignment(Alignment::Left).style(
-        Style::default()
-            .fg(CYBER_WHITE)
-            .add_modifier(Modifier::BOLD),
-    );
-
-    let version = Paragraph::new(VERSION)
-        .alignment(Alignment::Right)
-        .style(Style::default().fg(CYBER_WHITE));
+    let mut version_spans = vec![Span::styled("UPLINK ", Style::default().fg(CP_RED_DIM))];
+    version_spans.extend(meter(radio_on));
+    version_spans.push(Span::styled(
+        format!("  {VERSION}"),
+        Style::default().fg(CP_RED),
+    ));
+    let version = Paragraph::new(Line::from(version_spans)).alignment(Alignment::Right);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -128,41 +87,11 @@ pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &Stri
             Constraint::Length(2), // space
             Constraint::Length(3), // connect
             Constraint::Length(3), // space
-            Constraint::Length(3),
+            Constraint::Length(3), // controls
             Constraint::Min(0),
-            Constraint::Length(1),
+            Constraint::Length(1), // uplink + version
         ])
         .split(inner_area);
-
-    let logo_area = match glitch_frame {
-        1 => Rect {
-            x: chunks[1].x.saturating_sub(1),
-            y: chunks[1].y,
-            width: chunks[1].width,
-            height: chunks[1].height,
-        },
-
-        2 => Rect {
-            x: chunks[1].x.saturating_add(2),
-            y: chunks[1].y,
-            width: chunks[1].width.saturating_sub(2),
-            height: chunks[1].height,
-        },
-
-        3 => Rect {
-            x: chunks[1].x.saturating_add(1),
-            y: chunks[1].y.saturating_add(1),
-            width: chunks[1].width.saturating_sub(1),
-            height: chunks[1].height.saturating_sub(1),
-        },
-
-        _ => chunks[1],
-    };
-
-    let header_area = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(chunks[9]);
 
     let connecting_area = Layout::default()
         .direction(Direction::Horizontal)
@@ -187,12 +116,47 @@ pub fn render(frame: &mut Frame, radio_on: bool, glitch_frame: u8, status: &Stri
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(controls_container[1]);
 
-    frame.render_widget(block, area);
-    frame.render_widget(ghost_logo, logo_area);
+    let logo: Vec<&str> = LOGO.lines().filter(|l| !l.trim().is_empty()).collect();
+    glitch_logo(frame, &logo, chunks[1], glitch_frame, true);
     frame.render_widget(ghost_tagline, chunks[3]);
     frame.render_widget(ghost_connect, connecting_area[1]);
+    hud_corners(frame, connecting_area[1], CP_RED, CP_RED);
     frame.render_widget(ghost_continue, controls_area[0]);
     frame.render_widget(ghost_quit, controls_area[1]);
-    frame.render_widget(header, header_area[0]);
-    frame.render_widget(version, header_area[1]);
+    frame.render_widget(version, chunks[9]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn test_landing_survives_every_size() {
+        for (w, h) in [
+            (240, 60),
+            (120, 36),
+            (80, 24),
+            (60, 18),
+            (30, 8),
+            (5, 3),
+            (1, 1),
+        ] {
+            for glitch in 0..4 {
+                let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                terminal
+                    .draw(|f| {
+                        render(
+                            f,
+                            glitch % 2 == 0,
+                            glitch,
+                            "Yggdrasil active",
+                            "[ Enter ] Continue",
+                        )
+                    })
+                    .unwrap();
+            }
+        }
+    }
 }
