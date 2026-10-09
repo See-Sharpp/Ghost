@@ -1,13 +1,13 @@
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
-    Frame,
 };
 
 use super::home::{
-    app_frame, glitch_logo, hud_corners, meter, CP_CYAN, CP_RED, CP_RED_DIM, CP_YELLOW,
+    CP_CYAN, CP_RED, CP_RED_DIM, CP_YELLOW, app_frame, glitch_logo, hud_corners, meter,
 };
 
 const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";
@@ -35,11 +35,9 @@ pub fn render(
 ) {
     let inner_area = app_frame(frame, frame.area());
 
-    let ghost_tagline = Paragraph::new(TAGLINE).alignment(Alignment::Center).style(
-        Style::default()
-            .fg(CP_CYAN)
-            .add_modifier(Modifier::BOLD),
-    );
+    let ghost_tagline = Paragraph::new(TAGLINE)
+        .alignment(Alignment::Center)
+        .style(Style::default().fg(CP_CYAN).add_modifier(Modifier::BOLD));
 
     let connect_text = if radio_on {
         format!("◉  {}", status)
@@ -131,16 +129,32 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     #[test]
     fn test_landing_survives_every_size() {
-        for (w, h) in [(240, 60), (120, 36), (80, 24), (60, 18), (30, 8), (5, 3), (1, 1)] {
+        for (w, h) in [
+            (240, 60),
+            (120, 36),
+            (80, 24),
+            (60, 18),
+            (30, 8),
+            (5, 3),
+            (1, 1),
+        ] {
             for glitch in 0..4 {
                 let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
                 terminal
-                    .draw(|f| render(f, glitch % 2 == 0, glitch, "Yggdrasil active", "[ Enter ] Continue"))
+                    .draw(|f| {
+                        render(
+                            f,
+                            glitch % 2 == 0,
+                            glitch,
+                            "Yggdrasil active",
+                            "[ Enter ] Continue",
+                        )
+                    })
                     .unwrap();
             }
         }

@@ -1,9 +1,9 @@
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
-    Frame,
 };
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -32,7 +32,7 @@ const WORD_COLORS: [Color; 5] = [
     CP_YELLOW,
     CP_CYAN,
     CP_RED,
-    Color::Rgb(0, 255, 159), // netrunner green
+    Color::Rgb(0, 255, 159),  // netrunner green
     Color::Rgb(255, 60, 220), // neon magenta
 ];
 const WORD_GAP: &str = "  ";
@@ -210,7 +210,11 @@ pub fn hud_corners(f: &mut Frame, area: Rect, bracket: Color, edge: Color) {
     put(f, r - 2, b, "━━┛", thick);
     put(f, r, b - 1, "┃", thick);
 
-    let cut = if area.height >= 6 && area.width >= 12 { 2 } else { 1 };
+    let cut = if area.height >= 6 && area.width >= 12 {
+        2
+    } else {
+        1
+    };
     let blank = Style::default().bg(CP_BG);
     for i in 0..cut {
         put(f, r + 1 - cut + i, t + i, "╲", fg(edge));
@@ -307,7 +311,11 @@ fn stamp(
             continue;
         }
         let w = row.chars().count() as i32;
-        let pad = if center { (area.width as i32 - w).max(0) / 2 } else { 0 };
+        let pad = if center {
+            (area.width as i32 - w).max(0) / 2
+        } else {
+            0
+        };
         let left = area.x as i32 + pad + dx;
         for (i, ch) in row.chars().enumerate() {
             let x = left + i as i32;
@@ -326,15 +334,25 @@ pub fn glitch_logo(f: &mut Frame, rows: &[&str], area: Rect, glitch_frame: u8, c
     let is_face = |ch: char| matches!(ch, '█' | '▀' | '▄');
     if glitch_frame == 0 {
         stamp(f, rows, area, 0, center, |ch| {
-            Some(if is_face(ch) { bold(CP_YELLOW) } else { fg(CP_RED) })
+            Some(if is_face(ch) {
+                bold(CP_YELLOW)
+            } else {
+                fg(CP_RED)
+            })
         });
         return;
     }
     let offset = if glitch_frame == 2 { 2 } else { 1 };
-    let core = if glitch_frame == 2 { CP_WHITE } else { CP_YELLOW };
+    let core = if glitch_frame == 2 {
+        CP_WHITE
+    } else {
+        CP_YELLOW
+    };
     stamp(f, rows, area, -offset, center, |_| Some(fg(CP_RED)));
     stamp(f, rows, area, offset, center, |_| Some(fg(CP_CYAN)));
-    stamp(f, rows, area, 0, center, |ch| is_face(ch).then(|| bold(core)));
+    stamp(f, rows, area, 0, center, |ch| {
+        is_face(ch).then(|| bold(core))
+    });
 }
 
 /// Horizontal frame shared by header, body and footer so their edges line up.
@@ -485,7 +503,11 @@ fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radi
         }
     }
 
-    let hero_h = if hero == Hero::Hidden { 0 } else { hero_h_for(hero, spacing) };
+    let hero_h = if hero == Hero::Hidden {
+        0
+    } else {
+        hero_h_for(hero, spacing)
+    };
 
     let (hero_x, card_x, card_w) = if hero == Hero::Hidden {
         let w = usable.min(CARD_MAX_W);
@@ -792,8 +814,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &HomeScreen) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     fn render(w: u16, h: u16, screen: &mut HomeScreen, radio_on: bool, glitch: u8) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();

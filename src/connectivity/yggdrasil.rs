@@ -6,7 +6,6 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-
 #[derive(Deserialize)]
 struct Release {
     assets: Vec<Asset>,
@@ -244,7 +243,7 @@ pub fn is_service_running() -> bool {
     }
 }
 
-pub fn check_yggdrasil_conf() -> Option<Vec<serde_hjson::Value>>{
+pub fn check_yggdrasil_conf() -> Option<Vec<serde_hjson::Value>> {
     #[cfg(target_os = "macos")]
     let path = "/etc/yggdrasil.conf";
 
@@ -261,6 +260,4 @@ pub fn check_yggdrasil_conf() -> Option<Vec<serde_hjson::Value>>{
         .and_then(|peers| peers.as_array().cloned())
         .filter(|peers_vec| !peers_vec.is_empty())
 }
-pub fn add_yggdrasil_peers(){
-
-}
+pub fn add_yggdrasil_peers() {}
