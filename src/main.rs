@@ -1,4 +1,4 @@
-use connectivity::yggdrasil::YggEvent;
+use connectivity::yggdrasil_connection::yggdrasil::YggEvent;
 use ratatui::DefaultTerminal;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -54,7 +54,7 @@ fn view_for(ygg: &YggEvent) -> (String, String) {
 fn spawn_install(runtime: &tokio::runtime::Runtime, tx: &mpsc::Sender<YggEvent>) {
     let tx = tx.clone();
     runtime.spawn(async move {
-        connectivity::yggdrasil::install_yggdrasil(&tx).await;
+        connectivity::yggdrasil_connection::yggdrasil::install_yggdrasil(&tx).await;
     });
 }
 
@@ -78,7 +78,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     {
         let tx = tx.clone();
         runtime.spawn(async move {
-            connectivity::yggdrasil::check_yggdrasil(&tx).await;
+            connectivity::yggdrasil_connection::yggdrasil::check_yggdrasil(&tx).await;
         });
     }
 
