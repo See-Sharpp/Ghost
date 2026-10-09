@@ -1,10 +1,12 @@
+use rand::seq::IndexedRandom;
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
+    Frame,
 };
+use std::sync::OnceLock;
 
 // ─────────────────────────────────────────────────────────────────────────
 //  Palette — Night City: signal yellow, hot red, netrunner cyan on near-black
@@ -18,16 +20,18 @@ pub const CP_CYAN_DIM: Color = Color::Rgb(0, 96, 110);
 pub const CP_WHITE: Color = Color::Rgb(236, 236, 228);
 pub const CP_BLACK: Color = Color::Rgb(8, 8, 8);
 pub const CP_BG: Color = Color::Rgb(10, 8, 12);
-pub const CP_CARD_BG: Color = Color::Rgb(18, 10, 16);
 
 const RULE: Color = Color::Rgb(96, 18, 34); // header / footer / card rules
-const CARD_EDGE: Color = Color::Rgb(150, 20, 45); // card outline
-const TEXT_SOFT: Color = Color::Rgb(240, 128, 116); // tagline
+const TEXT_SOFT: Color = Color::Rgb(240, 128, 116); // tagline, selected description
 const TEXT_MUTED: Color = Color::Rgb(214, 84, 78); // inactive names, labels
 const TEXT_DIM: Color = Color::Rgb(128, 54, 56); // descriptions, key hints
+
+const CARD_BG: Color = Color::Rgb(18, 10, 16);
+const CARD_EDGE: Color = Color::Rgb(150, 20, 45);
 const ID_DIM: Color = Color::Rgb(150, 140, 30); // menu numbers
-const SEL_TEXT_DIM: Color = Color::Rgb(70, 0, 16); // description on the red bar
-const SCANLINE: Color = Color::Rgb(15, 11, 17);
+const SEL_EDGE: Color = Color::Rgb(180, 20, 52); // selected-row outline
+const SEL_BG_LEFT: (u8, u8, u8) = (96, 8, 30); // selected-row gradient →
+const SEL_BG_RIGHT: (u8, u8, u8) = (24, 10, 18);
 const WORD_COLORS: [Color; 5] = [
     CP_YELLOW,
     CP_CYAN,
@@ -38,8 +42,7 @@ const WORD_COLORS: [Color; 5] = [
 const WORD_GAP: &str = "  ";
 const WORDS_H: u16 = 2; // label + one line of words
 
-const RAIL_LEFT: &str = "▌│▐║│▌▌│┃▐││▌║▐┃│▌││▐║";
-const RAIL_RIGHT: &str = "7F3A2077C0DE9B1E4D6A0F52E8B3";
+const RAIL_LEN: usize = 128;
 
 // ─────────────────────────────────────────────────────────────────────────
 //  Layout constants
@@ -228,11 +231,23 @@ pub fn hud_corners(f: &mut Frame, area: Rect, bracket: Color, edge: Color) {
     }
 }
 
+/// Random hex digits for the right rail, rolled once per launch so it doesn't flicker.
+fn rail_chars() -> &'static [char] {
+    static RAIL: OnceLock<Vec<char>> = OnceLock::new();
+    RAIL.get_or_init(|| {
+        const HEX: &[u8] = b"0123456789ABCDEF";
+        let mut rng = rand::rng();
+        (0..RAIL_LEN)
+            .map(|_| *HEX.choose(&mut rng).unwrap_or(&b'0') as char)
+            .collect()
+    })
+}
+
 /// Outer frame shared by every screen so they all have the same size and border.
 /// Returns the area inside the border.
 pub fn app_frame(f: &mut Frame, area: Rect) -> Rect {
     f.render_widget(Block::default().style(Style::default().bg(CP_BG)), area);
-    let (mx, my) = (2.min(area.width / 2), 1.min(area.height / 2));
+    let (mx, my) = (2.min(area.width / 2), 0);
     let outer = Rect::new(
         area.x + mx,
         area.y + my,
@@ -245,12 +260,6 @@ pub fn app_frame(f: &mut Frame, area: Rect) -> Rect {
         .border_style(fg(CP_RED_DIM));
     let inner = block.inner(outer);
 
-    for y in (inner.y..inner.bottom()).skip(1).step_by(2) {
-        f.render_widget(
-            Block::default().style(Style::default().bg(SCANLINE)),
-            Rect::new(inner.x, y, inner.width, 1),
-        );
-    }
     f.render_widget(block, outer);
     hud_corners(f, outer, CP_YELLOW, CP_RED);
 
@@ -265,17 +274,11 @@ pub fn app_frame(f: &mut Frame, area: Rect) -> Rect {
         );
     }
 
-    // Data rails sit in the side margins, clear of header/footer rows.
+    // Data rail sits in the right margin, clear of header/footer rows.
     if inner.width >= 40 && inner.height >= 10 {
-        let left: Vec<char> = RAIL_LEFT.chars().collect();
-        let right: Vec<char> = RAIL_RIGHT.chars().collect();
+        let right = rail_chars();
         for (i, y) in ((inner.y + 3)..(inner.bottom() - 3)).enumerate() {
-            let l = left[i % left.len()].to_string();
             let r = right[i % right.len()].to_string();
-            f.render_widget(
-                Paragraph::new(l).style(fg(CP_RED_DIM)),
-                Rect::new(inner.x + 1, y, 1, 1),
-            );
             f.render_widget(
                 Paragraph::new(r).style(fg(CP_CYAN_DIM)),
                 Rect::new(inner.right() - 2, y, 1, 1),
@@ -283,6 +286,32 @@ pub fn app_frame(f: &mut Frame, area: Rect) -> Rect {
         }
     }
     inner
+}
+
+/// Thick bright brackets on all four corners of a thin frame.
+fn corner_brackets(f: &mut Frame, area: Rect, color: Color) {
+    if area.width < 6 || area.height < 3 {
+        return;
+    }
+    let s = bold(color);
+    let (l, r, t, b) = (area.x, area.right() - 1, area.y, area.bottom() - 1);
+    let put = |f: &mut Frame, x: u16, y: u16, text: &'static str| {
+        let w = text.chars().count() as u16;
+        f.render_widget(Paragraph::new(text).style(s), Rect::new(x, y, w, 1));
+    };
+    put(f, l, t, "┏━━");
+    put(f, r - 2, t, "━━┓");
+    put(f, l, b, "┗━━");
+    put(f, r - 2, b, "━━┛");
+    for y in [t + 1, b - 1] {
+        put(f, l, y, "┃");
+        put(f, r, y, "┃");
+    }
+}
+
+fn lerp(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
 /// Six-segment signal meter; the last lit segment blinks with `radio_on`.
@@ -410,13 +439,13 @@ pub fn draw_home(
         return;
     }
 
-    // Header (3) · body · footer (3).
+    // Header (2) · body · footer (2).
     let layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
+            Constraint::Length(2),
             Constraint::Min(0),
-            Constraint::Length(3),
+            Constraint::Length(2),
         ])
         .split(area);
 
@@ -432,7 +461,7 @@ fn draw_header(f: &mut Frame, area: Rect, radio_on: bool) {
 
     let status_text = label("SECURE CHANNEL");
 
-    // row 0: breathing room · row 1: status · row 2: rule
+    // row 0: status · row 1: rule
     let dot = if radio_on { CP_CYAN } else { CP_CYAN_DIM };
     let mut status_spans = meter(radio_on);
     status_spans.extend([
@@ -441,16 +470,16 @@ fn draw_header(f: &mut Frame, area: Rect, radio_on: bool) {
         Span::styled(status_text, fg(CP_CYAN)),
     ]);
     let status = Paragraph::new(Line::from(status_spans)).alignment(Alignment::Right);
-    f.render_widget(status, stage.content(area.y + 1, 1));
+    f.render_widget(status, stage.content(area.y, 1));
 
     f.render_widget(
         Paragraph::new(rule(area.width)).style(fg(RULE)),
-        Rect::new(area.x, area.y + 2, area.width, 1),
+        Rect::new(area.x, area.y + 1, area.width, 1),
     );
     let accent = area.width.min(16);
     f.render_widget(
         Paragraph::new("━".repeat(accent as usize)).style(fg(CP_YELLOW)),
-        Rect::new(area.x, area.y + 2, accent, 1),
+        Rect::new(area.x, area.y + 1, accent, 1),
     );
 }
 
@@ -462,9 +491,11 @@ enum Hero {
 }
 
 fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radio_on: bool) {
+    // Card = border(2) + title + rule + menu(5 × item_h) + hints, plus up to 3 optional
+    // rows (gap under rule, gap above hints, top padding) when there is room.
     let (item_h, card_h): (u16, u16) = match area.height {
-        26.. => (3, 24),
-        17..=25 => (2, 17),
+        20.. => (3, area.height.min(23)),
+        17..=19 => (2, 17),
         _ => (1, 12),
     };
 
@@ -485,10 +516,11 @@ fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radi
         Hero::Hidden
     };
     let words_h: u16 = if app.words.is_empty() { 0 } else { WORDS_H };
-    // eyebrow(1) + logo + tagline(2) + three gaps + words
+    let words_gap: u16 = if words_h > 0 { 1 } else { 0 };
+    // logo + gap + tagline(2) + gap + words
     let hero_h_for = |hero: Hero, spacing: u16| {
         let logo_h = if hero == Hero::Big { 6 } else { 2 };
-        1 + logo_h + 2 + spacing * 3 + words_h
+        logo_h + spacing + 2 + words_gap + words_h
     };
     // Tighten spacing, then fall back to the small logo, before hiding the left side.
     let mut spacing = 3;
@@ -574,30 +606,24 @@ fn draw_hero(
 ) {
     let logo_h = if hero == Hero::Big { 6 } else { 2 };
     let words_h: u16 = if words.is_empty() { 0 } else { WORDS_H };
+    let words_gap: u16 = if words_h > 0 { 1 } else { 0 };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),       // eyebrow
-            Constraint::Length(spacing), // gap
-            Constraint::Length(logo_h),  // logo
-            Constraint::Length(spacing), // gap
-            Constraint::Length(2),       // tagline
-            Constraint::Length(spacing), // gap
+            Constraint::Length(logo_h),    // logo
+            Constraint::Length(spacing),   // gap
+            Constraint::Length(2),         // tagline
+            Constraint::Length(words_gap), // gap
             Constraint::Length(words_h),
         ])
         .split(area);
-
-    f.render_widget(
-        Paragraph::new("// WELCOME, OPERATOR").style(bold(CP_CYAN)),
-        rows[0],
-    );
 
     let logo: &[&str] = if hero == Hero::Big {
         &GHOST_LOGO
     } else {
         &GHOST_LOGO_SMALL
     };
-    glitch_logo(f, logo, rows[2], glitch_frame, false);
+    glitch_logo(f, logo, rows[0], glitch_frame, false);
 
     f.render_widget(
         Paragraph::new(vec![
@@ -607,11 +633,11 @@ fn draw_hero(
             )),
             Line::from(Span::styled("to connect on Ghost Network.", fg(TEXT_SOFT))),
         ]),
-        rows[4],
+        rows[2],
     );
 
     if !words.is_empty() {
-        draw_words(f, rows[6], words, radio_on);
+        draw_words(f, rows[4], words, radio_on);
     }
 }
 
@@ -620,21 +646,26 @@ fn draw_card(f: &mut Frame, area: Rect, app: &HomeScreen, radio_on: bool, item_h
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(fg(CARD_EDGE))
-        .style(Style::default().bg(CP_CARD_BG));
+        .style(Style::default().bg(CARD_BG));
     let inner = inset(card.inner(area), 1, 0);
     f.render_widget(card, area);
-    hud_corners(f, area, CP_YELLOW, CARD_EDGE);
+    corner_brackets(f, area, CP_YELLOW);
 
-    let pad: u16 = if item_h == 3 { 1 } else { 0 };
+    let extra = area.height.saturating_sub(5 + item_h * 5);
+    let (gap_top, gap_bottom, pad) = (
+        (extra >= 1) as u16,
+        (extra >= 2) as u16,
+        (extra >= 3) as u16,
+    );
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(pad),        // 0 breathing room
             Constraint::Length(1),          // 1 title + beacon
             Constraint::Length(1),          // 2 rule
-            Constraint::Length(1),          // 3 gap
+            Constraint::Length(gap_top),    // 3 gap
             Constraint::Length(item_h * 5), // 4 menu
-            Constraint::Length(1),          // 5 gap
+            Constraint::Length(gap_bottom), // 5 gap
             Constraint::Length(1),          // 6 key hints
             Constraint::Min(0),
         ])
@@ -709,9 +740,18 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &HomeScreen, item_h: u16) {
             text_row,
         );
 
-        // Painted after the text: the bar only touches backgrounds.
+        // Painted after the text: the gradient only touches backgrounds.
         if selected {
-            paint_selection(f, slot, text_row, item_h == 3);
+            match item_h {
+                3 => paint_selection(f, slot, true),
+                // Borrow the blank rows above and below so it matches the 3-row look.
+                2 => paint_selection(
+                    f,
+                    Rect::new(slot.x, text_row.y.saturating_sub(1), slot.width, 3),
+                    true,
+                ),
+                _ => paint_selection(f, text_row, false),
+            }
         }
     }
 }
@@ -720,12 +760,12 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &HomeScreen, item_h: u16) {
 /// The description is right-aligned so the marker column stays straight.
 fn menu_line(item: &MenuItem, width: usize, selected: bool, show_desc: bool) -> Line<'static> {
     let (id_style, name_style, desc_style) = if selected {
-        (bold(CP_BLACK), bold(CP_BLACK), fg(SEL_TEXT_DIM))
+        (bold(CP_YELLOW), bold(CP_CYAN), fg(TEXT_SOFT))
     } else {
         (fg(ID_DIM), fg(TEXT_MUTED), fg(TEXT_DIM))
     };
     let (marker, marker_style) = if selected {
-        ("◀", bold(CP_BLACK))
+        ("◀", bold(CP_YELLOW))
     } else {
         ("·", fg(CP_RED_DIM))
     };
@@ -746,37 +786,45 @@ fn menu_line(item: &MenuItem, width: usize, selected: bool, show_desc: bool) -> 
     ])
 }
 
-/// Selected-row treatment: a solid red bar with a yellow notch on the left and
-/// an angled cut on the right. In 3-row slots, `▁`/`▔` slivers thicken the bar.
-fn paint_selection(f: &mut Frame, slot: Rect, text_row: Rect, boxed: bool) {
-    if text_row.width < 3 {
-        return;
-    }
-    f.render_widget(
-        Block::default().style(Style::default().bg(CP_RED)),
-        text_row,
-    );
-
-    if boxed && slot.height >= 3 {
-        let w = slot.width - 1;
+/// Selected-row treatment: red gradient fading to the right, an optional
+/// hairline outline (`▔` top, `▁` bottom, `▕` right) and a red accent bar.
+fn paint_selection(f: &mut Frame, area: Rect, boxed: bool) {
+    let last = area.width.saturating_sub(1).max(1) as f32;
+    for dx in 0..area.width {
+        let bg = lerp(SEL_BG_LEFT, SEL_BG_RIGHT, dx as f32 / last);
         f.render_widget(
-            Paragraph::new("▁".repeat(w as usize)).style(fg(CP_RED)),
-            Rect::new(slot.x, slot.y, w, 1),
-        );
-        f.render_widget(
-            Paragraph::new("▔".repeat(w as usize)).style(fg(CP_RED)),
-            Rect::new(slot.x, slot.bottom() - 1, w, 1),
+            Block::default().style(Style::default().bg(bg)),
+            Rect::new(area.x + dx, area.y, 1, area.height),
         );
     }
 
-    f.render_widget(
-        Paragraph::new("▌").style(fg(CP_YELLOW)),
-        Rect::new(text_row.x, text_row.y, 1, 1),
-    );
-    f.render_widget(
-        Paragraph::new("◤").style(fg(CP_RED).bg(CP_CARD_BG)),
-        Rect::new(text_row.right() - 1, text_row.y, 1, 1),
-    );
+    if boxed && area.height >= 2 && area.width >= 3 {
+        let edge = fg(SEL_EDGE);
+        let top = Rect::new(area.x + 1, area.y, area.width - 1, 1);
+        let bottom = Rect::new(area.x + 1, area.bottom() - 1, area.width - 1, 1);
+        let right = Rect::new(area.right() - 1, area.y, 1, area.height);
+        f.render_widget(
+            Paragraph::new("▔".repeat(top.width as usize)).style(edge),
+            top,
+        );
+        f.render_widget(
+            Paragraph::new("▁".repeat(bottom.width as usize)).style(edge),
+            bottom,
+        );
+        for dy in 0..right.height {
+            f.render_widget(
+                Paragraph::new("▕").style(edge),
+                Rect::new(right.x, right.y + dy, 1, 1),
+            );
+        }
+    }
+
+    for dy in 0..area.height {
+        f.render_widget(
+            Paragraph::new("▌").style(fg(CP_RED)),
+            Rect::new(area.x, area.y + dy, 1, 1),
+        );
+    }
 }
 
 fn draw_footer(f: &mut Frame, area: Rect, app: &HomeScreen) {
@@ -785,37 +833,25 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &HomeScreen) {
         Rect::new(area.x, area.y, area.width, 1),
     );
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(0), Constraint::Length(22)])
-        .split(Stage::new(area).content(area.y + 1, 1));
-
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("> ", bold(CP_YELLOW)),
             Span::styled(&app.message, fg(CP_CYAN)),
         ])),
-        cols[0],
+        Stage::new(area).content(area.y + 1, 1),
     );
     let accent = area.width.min(16);
     f.render_widget(
         Paragraph::new("━".repeat(accent as usize)).style(fg(CP_RED)),
         Rect::new(area.right() - accent, area.y, accent, 1),
     );
-
-    f.render_widget(
-        Paragraph::new("TUI v.2.07 // NO TRACE")
-            .style(fg(TEXT_DIM))
-            .alignment(Alignment::Right),
-        cols[1],
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
 
     fn render(w: u16, h: u16, screen: &mut HomeScreen, radio_on: bool, glitch: u8) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -893,6 +929,26 @@ mod tests {
     fn test_small_terminals_show_notice() {
         let mut screen = HomeScreen::new();
         assert!(render(50, 15, &mut screen, true, 0).contains("too small"));
+    }
+
+    #[test]
+    fn test_big_highlight_at_32_rows() {
+        let mut screen = HomeScreen::new();
+        // The boxed outline marks the big 3-row highlight.
+        assert!(render(140, 32, &mut screen, true, 0).contains(&"▔".repeat(20)));
+        // Shorter windows (2-row slots) keep the same big highlight, for every item.
+        for idx in 0..5 {
+            screen.select_index(idx);
+            assert!(render(140, 24, &mut screen, true, 0).contains(&"▔".repeat(20)));
+        }
+    }
+
+    #[test]
+    fn test_menu_spacing_at_27_rows() {
+        let mut screen = HomeScreen::new();
+        let text = render(140, 27, &mut screen, true, 0);
+        let row_of = |name: &str| text.lines().position(|l| l.contains(name)).unwrap();
+        assert_eq!(row_of("SIGNAL MAP") - row_of("NIGHTFALL"), 3);
     }
 
     #[test]

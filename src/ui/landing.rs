@@ -1,13 +1,13 @@
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
+    Frame,
 };
 
 use super::home::{
-    CP_CYAN, CP_RED, CP_RED_DIM, CP_YELLOW, app_frame, glitch_logo, hud_corners, meter,
+    app_frame, glitch_logo, hud_corners, meter, CP_CYAN, CP_RED, CP_RED_DIM, CP_YELLOW,
 };
 
 const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";
@@ -129,8 +129,8 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
 
     #[test]
     fn test_landing_survives_every_size() {
