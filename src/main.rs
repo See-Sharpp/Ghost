@@ -62,6 +62,8 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut radio_on = true;
     let mut last_blink = Instant::now();
     let mut home_screen = ui::home::HomeScreen::new();
+    let mut nightfall_screen = ui::nightfall::NightfallScreen::new();
+    let mut on_nightfall_page = false;
 
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
@@ -86,6 +88,12 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
         while let Ok(event) = rx.try_recv() {
             ygg = event;
         }
+        if on_nightfall_page {
+            nightfall_screen.poll();
+            if nightfall_screen.take_redraw() {
+                terminal.clear()?;
+            }
+        }
         if let Some(until) = nudge_until {
             if Instant::now() > until {
                 nudge_until = None;
@@ -99,7 +107,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
         };
 
         terminal.draw(|frame| {
-            if on_main_page {
+            if on_nightfall_page {
+                ui::nightfall::render(frame, &nightfall_screen);
+            } else if on_main_page {
                 ui::home::draw_home(
                     frame,
                     frame.area(),
@@ -136,6 +146,16 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                 if key_event.kind == crossterm::event::KeyEventKind::Release {
                     continue;
                 }
+                if on_nightfall_page {
+                    if key_event.code == crossterm::event::KeyCode::Esc {
+                        nightfall_screen.close();
+                        terminal.clear()?;
+                        on_nightfall_page = false;
+                    } else if let Some(request) = nightfall_screen.handle_key(key_event.code) {
+                        nightfall_screen.start(request, runtime);
+                    }
+                    continue;
+                }
                 if key_event.code == crossterm::event::KeyCode::Char('q') {
                     break Ok(());
                 }
@@ -155,6 +175,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         crossterm::event::KeyCode::Enter => {
                             if home_screen.selected_label() == "EXIT NODE" {
                                 break Ok(());
+                            } else if home_screen.selected_label() == "NIGHTFALL" {
+                                nightfall_screen.open(runtime);
+                                on_nightfall_page = true;
                             } else {
                                 home_screen.activate_current();
                             }
