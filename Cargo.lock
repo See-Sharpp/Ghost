@@ -888,6 +888,7 @@ dependencies = [
  "sha2 0.11.0",
  "tokio",
  "x25519-dalek",
+ "yggdrasilctl",
 ]
 
 [[package]]
@@ -1443,6 +1444,17 @@ checksum = "c0aeb26bf5e836cc1c341c8106051b573f1766dfa05aa87f0b98be5e51b02303"
 dependencies = [
  "nix",
  "winapi",
+]
+
+[[package]]
+name = "maybe-async"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "746873a384ad60adc5db74471dfaba74bd278afbdcfd81db93fafcdfc8b5ca0c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3388,6 +3400,17 @@ dependencies = [
  "curve25519-dalek",
  "rand_core 0.10.1",
  "zeroize",
+]
+
+[[package]]
+name = "yggdrasilctl"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b52c3bf06f29f149dc9537120725fba102ff8c55a816ab2dc3b82d351a52d00"
+dependencies = [
+ "maybe-async",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

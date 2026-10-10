@@ -23,7 +23,7 @@ hkdf = "0.13.0"
 sha2 = "0.11.0"
 chacha20poly1305 = { version = "0.10", features = ["rand_core"] }
 aead = { version = "0.5", features = ["getrandom"] }
-
+yggdrasilctl = "1.2.3"
 
 
 
