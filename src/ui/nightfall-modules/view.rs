@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::ui::home::{app_frame, CP_CYAN, CP_RED, CP_RED_DIM, CP_WHITE, CP_YELLOW};
 
-use super::{Mode, NightfallScreen, Phase, CHAT_PORT};
+use crate::ui::nightfall::{Mode, NightfallScreen, Phase, CHAT_PORT};
 
 fn render_input(frame: &mut Frame, area: Rect, title: &str, input: &str, invalid: bool) {
     let block = Block::default()

@@ -5,18 +5,20 @@ use tokio::{runtime::Runtime, task::JoinHandle};
 
 use crate::connectivity::hybrid_connection::init_connection;
 
+#[path = "nightfall-modules/connection.rs"]
 mod connection;
-mod view;
+#[path = "nightfall-modules/view.rs"]
 
+mod view;
 use connection::{connect_peer, exchange_messages};
 pub use view::render;
 
 pub const CHAT_PORT: u16 = 62600;
-const MAX_MESSAGE_BYTES: usize = 4096;
-const MAX_HISTORY: usize = 100;
+pub const MAX_MESSAGE_BYTES: usize = 4096;
+pub const MAX_HISTORY: usize = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub enum Mode {
     Listen,
     Connect,
 }
@@ -28,14 +30,14 @@ pub enum ConnectionRequest {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub enum Phase {
     Setup,
     Waiting,
     Chat,
     Closed,
 }
 
-enum ChatEvent {
+pub enum ChatEvent {
     LocalAddress(Result<String, String>),
     Connected(String),
     Received(String),
@@ -60,7 +62,6 @@ pub struct NightfallScreen {
     address_lookup: Option<JoinHandle<()>>,
     redraw: bool,
 }
-
 impl NightfallScreen {
     pub fn new() -> Self {
         let (events_tx, events_rx) = mpsc::channel();
@@ -279,5 +280,6 @@ fn edit_input(input: &mut String, key: KeyCode, limit: usize) -> bool {
     true
 }
 
+#[path = "nightfall-modules/tests.rs"]
 #[cfg(test)]
 mod tests;

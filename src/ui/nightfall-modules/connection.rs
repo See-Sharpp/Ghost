@@ -7,7 +7,7 @@ use tokio::{
 
 use crate::connectivity::hybrid_connection::init_connection;
 
-use super::{ChatEvent, ConnectionRequest, MAX_MESSAGE_BYTES};
+use crate::ui::nightfall::{ChatEvent, ConnectionRequest, MAX_MESSAGE_BYTES};
 
 pub(super) async fn connect_peer(
     request: ConnectionRequest,
