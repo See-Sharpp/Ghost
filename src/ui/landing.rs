@@ -151,7 +151,7 @@ mod tests {
                             f,
                             glitch % 2 == 0,
                             glitch,
-                            "Yggdrasil active",
+                            "Network active",
                             "[ Enter ] Continue",
                         )
                     })

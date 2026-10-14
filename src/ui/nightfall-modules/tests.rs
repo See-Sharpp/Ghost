@@ -20,6 +20,34 @@ fn input_editing_preserves_character_and_length_limits() {
 }
 
 #[test]
+fn chat_message_cursor_moves_and_edits_in_place() {
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    screen.poll();
+    assert!(screen.phase == Phase::Chat);
+    screen.input = "helo".into();
+    screen.input_cursor = 3;
+
+    screen.handle_key(KeyCode::Left);
+    screen.handle_key(KeyCode::Char('l'));
+    assert_eq!(screen.input, "hello");
+    assert_eq!(screen.input_cursor, 3);
+
+    screen.handle_key(KeyCode::Home);
+    screen.handle_key(KeyCode::Delete);
+    assert_eq!(screen.input, "ello");
+    assert_eq!(screen.input_cursor, 0);
+
+    screen.handle_key(KeyCode::End);
+    screen.handle_key(KeyCode::Backspace);
+    assert_eq!(screen.input, "ell");
+    assert_eq!(screen.input_cursor, 3);
+}
+
+#[test]
 fn waiting_requests_full_redraw_only_once() {
     let mut screen = NightfallScreen::new();
     screen.phase = Phase::Waiting;
@@ -90,14 +118,27 @@ fn renders_prompt_and_survives_small_terminals() {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| render(frame, &screen)).unwrap();
         if width == 120 {
-            let text: String = terminal
+            let lines: Vec<String> = terminal
                 .backend()
                 .buffer()
                 .content
-                .iter()
-                .map(|cell| cell.symbol())
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
                 .collect();
-            assert!(text.contains("NIGHTFALL"));
+            let column = |text: &str| {
+                lines
+                    .iter()
+                    .find_map(|line| line.find(text))
+                    .expect("expected text in Nightfall setup")
+            };
+            let title_row = lines
+                .iter()
+                .position(|line| line.contains("Nightfall"))
+                .expect("expected title in Nightfall setup");
+            assert_eq!(title_row, 2);
+            assert_eq!(column("Listen"), column("Local IPv6"));
+            let text = lines.concat();
+            assert!(text.contains("Nightfall"));
             assert!(text.contains("Peer IPv6"));
         }
         for character in "200:1234:5678:9abc:def0:1234:5678:9abc".chars() {
@@ -257,21 +298,32 @@ fn chat_queues_input_and_displays_received_messages() {
         .send(ChatEvent::Sent("hello back".into()))
         .unwrap();
     screen.poll();
-    assert_eq!(screen.history.len(), 2);
+    screen.push_message(false, "wrapword ".repeat(20));
+    assert_eq!(screen.history.len(), 3);
     for (width, height) in [(120, 36), (30, 8), (5, 3), (1, 1)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| render(frame, &screen)).unwrap();
         if width == 120 {
-            let text: String = terminal
+            let rows: Vec<String> = terminal
                 .backend()
                 .buffer()
                 .content
-                .iter()
-                .map(|cell| cell.symbol())
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
                 .collect();
-            assert!(text.contains("Peer: hello from peer"));
-            assert!(text.contains("You: hello back"));
+            let text = rows.concat();
+            assert!(text.contains("NIGHTFALL"));
+            assert!(text.contains("SESSION: ACTIVE"));
+            assert!(text.contains("PEER: CONNECTED"));
+            assert!(text.contains("◀ REMOTE"));
+            assert!(text.contains("LOCAL ▶"));
+            assert!(text.contains("└─ hello from peer"));
+            assert!(text.contains("└─ hello back"));
             assert!(text.contains("Message"));
+            assert!(rows.iter().filter(|row| row.contains("wrapword")).count() > 1);
+            let remote_column = rows.iter().find_map(|row| row.find("◀ REMOTE")).unwrap();
+            let local_column = rows.iter().find_map(|row| row.find("LOCAL ▶")).unwrap();
+            assert!(local_column > remote_column);
         }
     }
     screen.events_tx.send(ChatEvent::Closed(Ok(()))).unwrap();
@@ -279,6 +331,17 @@ fn chat_queues_input_and_displays_received_messages() {
     assert!(screen.phase == Phase::Closed);
     assert_eq!(screen.status, "Peer disconnected");
     assert!(screen.outgoing.is_none());
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &screen)).unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("SESSION: CLOSED"));
+    assert!(text.contains("PEER: DISCONNECTED"));
 }
 
 #[test]

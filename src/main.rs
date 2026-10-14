@@ -18,8 +18,8 @@ fn main() -> color_eyre::Result<()> {
 
 fn view_for(ygg: &YggEvent) -> (String, String) {
     match ygg {
-        YggEvent::Checking => ("Checking for Yggdrasil...".into(), String::new()),
-        YggEvent::Running => ("Yggdrasil active".into(), "[ Enter ] Continue".into()),
+        YggEvent::Checking => ("Checking for Network...".into(), String::new()),
+        YggEvent::Running => ("Network active".into(), "[ Enter ] Continue".into()),
         YggEvent::NotFound => (
             "Yggdrasil not found".into(),
             "[ Enter ] Download & install".into(),

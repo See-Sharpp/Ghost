@@ -8,7 +8,6 @@ use crate::connectivity::hybrid_connection::init_connection;
 #[path = "nightfall-modules/connection.rs"]
 mod connection;
 #[path = "nightfall-modules/view.rs"]
-
 mod view;
 use connection::{connect_peer, exchange_messages};
 pub use view::render;
@@ -53,6 +52,7 @@ pub struct NightfallScreen {
     invalid: bool,
     local_address: String,
     input: String,
+    input_cursor: usize,
     history: VecDeque<(bool, String)>,
     scroll_back: u16,
     events_tx: mpsc::Sender<ChatEvent>,
@@ -73,6 +73,7 @@ impl NightfallScreen {
             invalid: false,
             local_address: "Local IPv6 unavailable".into(),
             input: String::new(),
+            input_cursor: 0,
             history: VecDeque::new(),
             scroll_back: 0,
             events_tx,
@@ -105,6 +106,7 @@ impl NightfallScreen {
         self.invalid = false;
         self.history.clear();
         self.input.clear();
+        self.input_cursor = 0;
         self.scroll_back = 0;
         self.redraw = true;
         let (outgoing, messages) = tokio::sync::mpsc::channel(32);
@@ -161,6 +163,7 @@ impl NightfallScreen {
         (self.events_tx, self.events_rx) = mpsc::channel();
         self.phase = Phase::Setup;
         self.input.clear();
+        self.input_cursor = 0;
         self.history.clear();
         self.reset_status();
     }
@@ -199,13 +202,19 @@ impl NightfallScreen {
             return None;
         }
         if self.phase == Phase::Chat {
-            edit_input(&mut self.input, key, MAX_MESSAGE_BYTES - 1);
+            edit_message_input(
+                &mut self.input,
+                &mut self.input_cursor,
+                key,
+                MAX_MESSAGE_BYTES - 1,
+            );
             match key {
                 KeyCode::Enter if !self.input.trim().is_empty() => {
                     if let Some(outgoing) = &self.outgoing {
                         match outgoing.try_send(self.input.clone()) {
                             Ok(()) => {
                                 self.input.clear();
+                                self.input_cursor = 0;
                                 self.scroll_back = 0;
                             }
                             Err(error) => {
@@ -274,6 +283,30 @@ fn edit_input(input: &mut String, key: KeyCode, limit: usize) -> bool {
         }
         KeyCode::Backspace => {
             input.pop();
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn edit_message_input(input: &mut String, cursor: &mut usize, key: KeyCode, limit: usize) -> bool {
+    match key {
+        KeyCode::Left if *cursor > 0 => *cursor -= 1,
+        KeyCode::Right if *cursor < input.len() => *cursor += 1,
+        KeyCode::Home => *cursor = 0,
+        KeyCode::End => *cursor = input.len(),
+        KeyCode::Char(character)
+            if character.is_ascii() && !character.is_ascii_control() && input.len() < limit =>
+        {
+            input.insert(*cursor, character);
+            *cursor += 1;
+        }
+        KeyCode::Backspace if *cursor > 0 => {
+            *cursor -= 1;
+            input.remove(*cursor);
+        }
+        KeyCode::Delete if *cursor < input.len() => {
+            input.remove(*cursor);
         }
         _ => return false,
     }
