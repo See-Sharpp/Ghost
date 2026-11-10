@@ -114,9 +114,11 @@ impl NightfallScreen {
         let events = self.events_tx.clone();
         self.session = Some(runtime.spawn(async move {
             let result = match connect_peer(request, CHAT_PORT).await {
-                Ok(stream) => exchange_messages(stream, messages, &events)
-                    .await
-                    .map_err(|error| error.to_string()),
+                Ok((stream, symmetric_key)) => {
+                    exchange_messages(stream, symmetric_key, messages, &events)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
                 Err(error) => Err(error),
             };
             let _ = events.send(ChatEvent::Closed(result));
