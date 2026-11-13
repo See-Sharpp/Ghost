@@ -50,6 +50,27 @@ pub fn encrypt_symmetric_key(
     Ok((encrypted_key, nonce.into()))
 }
 
+pub fn encrypt_message(
+    symmetric_key: &[u8; 32],
+    message: &[u8],
+) -> Result<(Vec<u8>, [u8; 12]), chacha20poly1305::aead::Error> {
+    let cipher = ChaCha20Poly1305::new_from_slice(symmetric_key).unwrap();
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+
+    let ciphertext = cipher.encrypt(&nonce, message)?;
+    Ok((ciphertext, nonce.into()))
+}
+
+pub fn decrypt_message(
+    symmetric_key: &[u8; 32],
+    ciphertext: &[u8],
+    nonce: [u8; 12],
+) -> Result<Vec<u8>, chacha20poly1305::aead::Error> {
+    let cipher = ChaCha20Poly1305::new_from_slice(symmetric_key).unwrap();
+
+    cipher.decrypt(&nonce.into(), ciphertext)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

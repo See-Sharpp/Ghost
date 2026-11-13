@@ -2,7 +2,7 @@ use super::*;
 use ratatui::{backend::TestBackend, Terminal};
 use std::time::Duration;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 
@@ -184,7 +184,7 @@ async fn next_event(events: &mpsc::Receiver<ChatEvent>) -> ChatEvent {
     }
 }
 
-async fn ipv6_pair() -> (TcpStream, TcpStream) {
+async fn ipv6_pair() -> (TcpStream, TcpStream, [u8; 32]) {
     let reserved = std::net::TcpListener::bind("[::1]:0").unwrap();
     let port = reserved.local_addr().unwrap().port();
     drop(reserved);
@@ -192,30 +192,51 @@ async fn ipv6_pair() -> (TcpStream, TcpStream) {
         connect_peer(ConnectionRequest::Listen, port),
         connect_peer(ConnectionRequest::Connect("::1".into()), port),
     );
-    (inbound.unwrap(), outbound.unwrap())
+    let (inbound, inbound_key) = inbound.unwrap();
+    let (outbound, outbound_key) = outbound.unwrap();
+    assert_eq!(inbound_key, outbound_key);
+    (inbound, outbound, inbound_key)
+}
+
+fn encrypted_frame(key: &[u8; 32], message: &[u8]) -> Vec<u8> {
+    let (ciphertext, nonce) = crate::encryption::crypto::encrypt_message(key, message).unwrap();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&nonce);
+    frame.extend_from_slice(&ciphertext);
+    frame
 }
 
 #[tokio::test]
 async fn helpers_support_bidirectional_chat_and_fragmented_messages() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (inbound, outbound) = ipv6_pair().await;
+        let (inbound, outbound, key) = ipv6_pair().await;
         let (outgoing, messages) = tokio::sync::mpsc::channel(8);
         let (events_tx, events_rx) = mpsc::channel();
         let session = tokio::spawn(async move {
-            exchange_messages(inbound, messages, &events_tx).await.unwrap();
+            exchange_messages(inbound, key, messages, &events_tx).await.unwrap();
         });
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Connected(_)));
-        let (reader, mut writer) = outbound.into_split();
-        let mut lines = BufReader::new(reader).lines();
-        writer.write_all(b"first\nsecond\npart").await.unwrap();
+        let (mut reader, mut writer) = outbound.into_split();
+        let mut frames = encrypted_frame(&key, b"first");
+        frames.extend_from_slice(&encrypted_frame(&key, b"second"));
+        let third_message = format!("part{}", "x".repeat(MAX_MESSAGE_BYTES - 5));
+        let third_frame = encrypted_frame(&key, third_message.as_bytes());
+        frames.extend_from_slice(&third_frame[..5]);
+        writer.write_all(&frames).await.unwrap();
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == "first"));
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == "second"));
         outgoing.send("reply".into()).await.unwrap();
-        assert_eq!(lines.next_line().await.unwrap().unwrap(), "reply");
+        let length = reader.read_u32().await.unwrap() as usize;
+        let mut nonce = [0u8; 12];
+        let mut ciphertext = vec![0u8; length];
+        reader.read_exact(&mut nonce).await.unwrap();
+        reader.read_exact(&mut ciphertext).await.unwrap();
+        let reply = crate::encryption::crypto::decrypt_message(&key, &ciphertext, nonce).unwrap();
+        assert_eq!(reply, b"reply");
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Sent(message) if message == "reply"));
-        let tail = "x".repeat(2000);
-        writer.write_all(format!("{tail}\n").as_bytes()).await.unwrap();
-        assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == format!("part{tail}")));
+        writer.write_all(&third_frame[5..]).await.unwrap();
+        assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == third_message));
         writer.shutdown().await.unwrap();
         session.await.unwrap();
     }).await.unwrap();
@@ -224,17 +245,19 @@ async fn helpers_support_bidirectional_chat_and_fragmented_messages() {
 #[tokio::test]
 async fn rejects_oversized_peer_messages() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (inbound, mut outbound) = ipv6_pair().await;
+        let (inbound, mut outbound, key) = ipv6_pair().await;
         let (outgoing, messages) = tokio::sync::mpsc::channel(8);
         let (events_tx, events_rx) = mpsc::channel();
         let session =
-            tokio::spawn(async move { exchange_messages(inbound, messages, &events_tx).await });
+            tokio::spawn(
+                async move { exchange_messages(inbound, key, messages, &events_tx).await },
+            );
         assert!(matches!(
             next_event(&events_rx).await,
             ChatEvent::Connected(_)
         ));
         outbound
-            .write_all(&vec![b'x'; MAX_MESSAGE_BYTES + 1])
+            .write_u32((MAX_MESSAGE_BYTES + 16) as u32)
             .await
             .unwrap();
         assert_eq!(
@@ -242,6 +265,74 @@ async fn rejects_oversized_peer_messages() {
             std::io::ErrorKind::InvalidData
         );
         drop(outgoing);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rejects_corrupted_and_truncated_encrypted_frames() {
+    use std::io::ErrorKind;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for (frame_kind, expected) in [
+            ("ciphertext", ErrorKind::InvalidData),
+            ("nonce", ErrorKind::InvalidData),
+            ("wrong-key", ErrorKind::InvalidData),
+            ("short-length", ErrorKind::InvalidData),
+            ("truncated", ErrorKind::UnexpectedEof),
+            ("control", ErrorKind::InvalidData),
+        ] {
+            let (inbound, mut outbound, key) = ipv6_pair().await;
+            let (_outgoing, messages) = tokio::sync::mpsc::channel(8);
+            let (events_tx, events_rx) = mpsc::channel();
+            let session =
+                tokio::spawn(
+                    async move { exchange_messages(inbound, key, messages, &events_tx).await },
+                );
+            assert!(matches!(
+                next_event(&events_rx).await,
+                ChatEvent::Connected(_)
+            ));
+            let mut frame = encrypted_frame(&key, b"hello");
+            match frame_kind {
+                "ciphertext" => *frame.last_mut().unwrap() ^= 1,
+                "nonce" => frame[4] ^= 1,
+                "wrong-key" => frame = encrypted_frame(&[0u8; 32], b"hello"),
+                "short-length" => frame = 15u32.to_be_bytes().to_vec(),
+                "truncated" => frame.truncate(frame.len() - 1),
+                "control" => frame = encrypted_frame(&key, b"hello\n"),
+                _ => unreachable!(),
+            }
+            outbound.write_all(&frame).await.unwrap();
+            outbound.shutdown().await.unwrap();
+            assert_eq!(session.await.unwrap().unwrap_err().kind(), expected);
+            assert!(!events_rx
+                .try_iter()
+                .any(|event| matches!(event, ChatEvent::Received(_))));
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn handshake_rejects_invalid_peer_public_key() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (inbound, outbound) = tokio::join!(listener.accept(), TcpStream::connect(address));
+        let (mut inbound, _) = inbound.unwrap();
+        let mut outbound = outbound.unwrap();
+        let (result, ()) = tokio::join!(
+            init_connection::perform_handshake(&mut inbound, false),
+            async {
+                outbound.write_all(&[0u8; 32]).await.unwrap();
+                let mut public_key = [0u8; 32];
+                outbound.read_exact(&mut public_key).await.unwrap();
+            }
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     })
     .await
     .unwrap();
