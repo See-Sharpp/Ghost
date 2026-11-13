@@ -9,6 +9,8 @@ use crate::connectivity::hybrid_connection::init_connection;
 mod connection;
 #[path = "nightfall-modules/view.rs"]
 mod view;
+use connection::run_session;
+#[cfg(test)]
 use connection::{connect_peer, exchange_messages};
 pub use view::render;
 
@@ -25,7 +27,10 @@ pub enum Mode {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConnectionRequest {
     Listen,
+    /// Connect straight to an IPv6 address.
     Connect(String),
+    /// Look up a 5-word code on the DHT, then connect to its owner.
+    ConnectCode(Vec<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +43,8 @@ pub enum Phase {
 
 pub enum ChatEvent {
     LocalAddress(Result<String, String>),
+    /// The handshake proved who is on the other side; this is their 5-word code.
+    PeerIdentified(String),
     Connected(String),
     Received(String),
     Sent(String),
@@ -61,6 +68,7 @@ pub struct NightfallScreen {
     session: Option<JoinHandle<()>>,
     address_lookup: Option<JoinHandle<()>>,
     redraw: bool,
+    peer_code: Option<String>,
 }
 impl NightfallScreen {
     pub fn new() -> Self {
@@ -82,6 +90,7 @@ impl NightfallScreen {
             session: None,
             address_lookup: None,
             redraw: false,
+            peer_code: None,
         }
     }
 
@@ -101,7 +110,11 @@ impl NightfallScreen {
         self.status = match &request {
             ConnectionRequest::Listen => format!("Listening on [::]:{CHAT_PORT}"),
             ConnectionRequest::Connect(ipv6) => format!("Connecting to [{ipv6}]:{CHAT_PORT}..."),
+            ConnectionRequest::ConnectCode(words) => {
+                format!("Looking up {} on the DHT...", words.join(" "))
+            }
         };
+        self.peer_code = None;
         self.phase = Phase::Waiting;
         self.invalid = false;
         self.history.clear();
@@ -113,12 +126,7 @@ impl NightfallScreen {
         self.outgoing = Some(outgoing);
         let events = self.events_tx.clone();
         self.session = Some(runtime.spawn(async move {
-            let result = match connect_peer(request, CHAT_PORT).await {
-                Ok(stream) => exchange_messages(stream, messages, &events)
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error),
-            };
+            let result = run_session(request, CHAT_PORT, messages, &events).await;
             let _ = events.send(ChatEvent::Closed(result));
         }));
     }
@@ -132,9 +140,15 @@ impl NightfallScreen {
                         Err(error) => format!("Local IPv6 unavailable: {error}"),
                     };
                 }
+                ChatEvent::PeerIdentified(code) => {
+                    self.peer_code = Some(code);
+                }
                 ChatEvent::Connected(peer) => {
                     self.phase = Phase::Chat;
-                    self.status = format!("Connected to {peer}");
+                    self.status = match &self.peer_code {
+                        Some(code) => format!("Connected to {code}"),
+                        None => format!("Connected to {peer}"),
+                    };
                     self.redraw = true;
                 }
                 ChatEvent::Received(message) => self.push_message(false, message),
@@ -165,6 +179,7 @@ impl NightfallScreen {
         self.input.clear();
         self.input_cursor = 0;
         self.history.clear();
+        self.peer_code = None;
         self.reset_status();
     }
 
@@ -243,17 +258,21 @@ impl NightfallScreen {
             _ if self.mode == Mode::Connect && edit_input(&mut self.ipv6, key, 128) => {
                 self.reset_status();
             }
-            KeyCode::Enter => match self.ipv6.trim().parse::<Ipv6Addr>() {
-                Ok(address) => {
+            KeyCode::Enter => {
+                // Accept either a raw IPv6 address or a 5-word code.
+                if let Ok(address) = self.ipv6.trim().parse::<Ipv6Addr>() {
                     self.status = format!("Peer selected: [{address}]:{CHAT_PORT}");
                     self.invalid = false;
                     return Some(ConnectionRequest::Connect(address.to_string()));
                 }
-                Err(_) => {
-                    self.status = "Invalid IPv6 address".to_string();
-                    self.invalid = true;
+                if let Some(words) = crate::identity::code::parse_code(&self.ipv6) {
+                    self.status = format!("Code selected: {}", words.join(" "));
+                    self.invalid = false;
+                    return Some(ConnectionRequest::ConnectCode(words));
                 }
-            },
+                self.status = "Not a 5-word code or an IPv6 address".to_string();
+                self.invalid = true;
+            }
             _ => {}
         }
         None
@@ -262,7 +281,7 @@ impl NightfallScreen {
     fn reset_status(&mut self) {
         self.status = match self.mode {
             Mode::Listen => format!("Ready to listen on port {CHAT_PORT}"),
-            Mode::Connect => "Awaiting peer IPv6".to_string(),
+            Mode::Connect => "Type their 5-word code (or an IPv6 address)".to_string(),
         };
         self.invalid = false;
     }

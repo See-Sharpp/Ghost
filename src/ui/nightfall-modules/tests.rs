@@ -139,7 +139,7 @@ fn renders_prompt_and_survives_small_terminals() {
             assert_eq!(column("Listen"), column("Local IPv6"));
             let text = lines.concat();
             assert!(text.contains("Nightfall"));
-            assert!(text.contains("Peer IPv6"));
+            assert!(text.contains("Peer code or IPv6"));
         }
         for character in "200:1234:5678:9abc:def0:1234:5678:9abc".chars() {
             screen.handle_key(KeyCode::Char(character));
@@ -170,7 +170,7 @@ fn listen_does_not_require_or_validate_a_peer_ip() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(!text.contains("Peer IPv6"));
+    assert!(!text.contains("Peer code or IPv6"));
     assert!(text.contains("62600"));
 }
 

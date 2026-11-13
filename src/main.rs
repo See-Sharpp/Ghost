@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 mod connectivity;
 mod encryption;
+mod identity;
 mod ui;
 mod utils;
 
@@ -68,6 +69,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
     let (tx, rx) = mpsc::channel::<YggEvent>();
+    // Status messages from the background job that keeps our code online on the DHT.
+    let (code_status_tx, code_status_rx) = mpsc::channel::<String>();
+    let mut publisher_started = false;
 
     let mut ygg = YggEvent::Checking;
     let mut nudge_until: Option<Instant> = None;
@@ -87,6 +91,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     loop {
         while let Ok(event) = rx.try_recv() {
             ygg = event;
+        }
+        while let Ok(status) = code_status_rx.try_recv() {
+            home_screen.message = status;
         }
         if on_nightfall_page {
             nightfall_screen.poll();
@@ -187,9 +194,15 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                 } else if key_event.code == crossterm::event::KeyCode::Enter {
                     match ygg {
                         YggEvent::Running | YggEvent::Success => {
-                            match utils::five_words::Store::open("com", "ghost", "ghost-tui") {
-                                Ok(mut store) => home_screen.set_words(store.get_or_create()),
-                                Err(e) => home_screen.message = format!("words unavailable: {e}"),
+                            // Your real 5-word code: the fingerprint of your code key.
+                            match identity::code::my_words() {
+                                Ok(words) => home_screen.set_words(words),
+                                Err(e) => home_screen.message = format!("code unavailable: {e}"),
+                            }
+                            // Put the code online (and keep it online) in the background.
+                            if !publisher_started {
+                                identity::discovery::start_publisher(code_status_tx.clone());
+                                publisher_started = true;
                             }
                             on_main_page = true;
                         }

@@ -95,7 +95,7 @@ pub fn render(frame: &mut Frame, screen: &NightfallScreen) {
         render_input(
             frame,
             rows[4],
-            " Peer IPv6 ",
+            " Peer code or IPv6 ",
             &screen.ipv6,
             screen.ipv6.len(),
             screen.invalid,
