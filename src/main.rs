@@ -1,10 +1,11 @@
-use connectivity::yggdrasil::YggEvent;
+use connectivity::yggdrasil_connection::yggdrasil::YggEvent;
 use ratatui::DefaultTerminal;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 mod connectivity;
 mod encryption;
+mod identity;
 mod ui;
 mod utils;
 
@@ -18,8 +19,8 @@ fn main() -> color_eyre::Result<()> {
 
 fn view_for(ygg: &YggEvent) -> (String, String) {
     match ygg {
-        YggEvent::Checking => ("Checking for Yggdrasil...".into(), String::new()),
-        YggEvent::Running => ("Yggdrasil active".into(), "[ Enter ] Continue".into()),
+        YggEvent::Checking => ("Checking for Network...".into(), String::new()),
+        YggEvent::Running => ("Network active".into(), "[ Enter ] Continue".into()),
         YggEvent::NotFound => (
             "Yggdrasil not found".into(),
             "[ Enter ] Download & install".into(),
@@ -54,7 +55,7 @@ fn view_for(ygg: &YggEvent) -> (String, String) {
 fn spawn_install(runtime: &tokio::runtime::Runtime, tx: &mpsc::Sender<YggEvent>) {
     let tx = tx.clone();
     runtime.spawn(async move {
-        connectivity::yggdrasil::install_yggdrasil(&tx).await;
+        connectivity::yggdrasil_connection::yggdrasil::install_yggdrasil(&tx).await;
     });
 }
 
@@ -62,10 +63,15 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut radio_on = true;
     let mut last_blink = Instant::now();
     let mut home_screen = ui::home::HomeScreen::new();
+    let mut nightfall_screen = ui::nightfall::NightfallScreen::new();
+    let mut on_nightfall_page = false;
 
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
     let (tx, rx) = mpsc::channel::<YggEvent>();
+    // Status messages from the background job that keeps our code online on the DHT.
+    let (code_status_tx, code_status_rx) = mpsc::channel::<String>();
+    let mut publisher_started = false;
 
     let mut ygg = YggEvent::Checking;
     let mut nudge_until: Option<Instant> = None;
@@ -78,13 +84,22 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     {
         let tx = tx.clone();
         runtime.spawn(async move {
-            connectivity::yggdrasil::check_yggdrasil(&tx).await;
+            connectivity::yggdrasil_connection::yggdrasil::check_yggdrasil(&tx).await;
         });
     }
 
     loop {
         while let Ok(event) = rx.try_recv() {
             ygg = event;
+        }
+        while let Ok(status) = code_status_rx.try_recv() {
+            home_screen.message = status;
+        }
+        if on_nightfall_page {
+            nightfall_screen.poll();
+            if nightfall_screen.take_redraw() {
+                terminal.clear()?;
+            }
         }
         if let Some(until) = nudge_until {
             if Instant::now() > until {
@@ -99,7 +114,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
         };
 
         terminal.draw(|frame| {
-            if on_main_page {
+            if on_nightfall_page {
+                ui::nightfall::render(frame, &nightfall_screen);
+            } else if on_main_page {
                 ui::home::draw_home(
                     frame,
                     frame.area(),
@@ -136,6 +153,16 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                 if key_event.kind == crossterm::event::KeyEventKind::Release {
                     continue;
                 }
+                if on_nightfall_page {
+                    if key_event.code == crossterm::event::KeyCode::Esc {
+                        nightfall_screen.close();
+                        terminal.clear()?;
+                        on_nightfall_page = false;
+                    } else if let Some(request) = nightfall_screen.handle_key(key_event.code) {
+                        nightfall_screen.start(request, runtime);
+                    }
+                    continue;
+                }
                 if key_event.code == crossterm::event::KeyCode::Char('q') {
                     break Ok(());
                 }
@@ -155,6 +182,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         crossterm::event::KeyCode::Enter => {
                             if home_screen.selected_label() == "EXIT NODE" {
                                 break Ok(());
+                            } else if home_screen.selected_label() == "NIGHTFALL" {
+                                nightfall_screen.open(runtime);
+                                on_nightfall_page = true;
                             } else {
                                 home_screen.activate_current();
                             }
@@ -164,9 +194,15 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                 } else if key_event.code == crossterm::event::KeyCode::Enter {
                     match ygg {
                         YggEvent::Running | YggEvent::Success => {
-                            match utils::five_words::Store::open("com", "ghost", "ghost-tui") {
-                                Ok(mut store) => home_screen.set_words(store.get_or_create()),
-                                Err(e) => home_screen.message = format!("words unavailable: {e}"),
+                            // Your real 5-word code: the fingerprint of your code key.
+                            match identity::code::my_words() {
+                                Ok(words) => home_screen.set_words(words),
+                                Err(e) => home_screen.message = format!("code unavailable: {e}"),
+                            }
+                            // Put the code online (and keep it online) in the background.
+                            if !publisher_started {
+                                identity::discovery::start_publisher(code_status_tx.clone());
+                                publisher_started = true;
                             }
                             on_main_page = true;
                         }
