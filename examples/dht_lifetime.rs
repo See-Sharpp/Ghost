@@ -34,12 +34,18 @@ fn main() -> anyhow::Result<()> {
     let key_refreshed = fresh_key(1)?;
     let key_untouched = fresh_key(2)?;
     let note_refreshed = MutableItem::new(key_refreshed.clone(), b"refreshed note", i64::MAX, salt);
-    let note_untouched =
-        MutableItem::new(key_untouched.clone(), b"never refreshed note", i64::MAX, salt);
+    let note_untouched = MutableItem::new(
+        key_untouched.clone(),
+        b"never refreshed note",
+        i64::MAX,
+        salt,
+    );
     let pub_refreshed = key_refreshed.verifying_key().to_bytes();
     let pub_untouched = key_untouched.verifying_key().to_bytes();
 
-    println!("Running for {total_minutes} minutes. Checking every 10 min, refreshing every 20 min.");
+    println!(
+        "Running for {total_minutes} minutes. Checking every 10 min, refreshing every 20 min."
+    );
     println!("Connecting the writer to the DHT...");
     let writer = Dht::client()?;
     println!("Writer connected: {}", writer.bootstrapped());

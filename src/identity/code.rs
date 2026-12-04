@@ -46,7 +46,10 @@ pub fn word_list() -> &'static [&'static str] {
 pub fn code_words(code_public: &[u8; 32]) -> Result<Vec<String>> {
     let list = word_list();
     if list.len() != EXPECTED_LIST_LEN {
-        bail!("word list has {} words, expected {EXPECTED_LIST_LEN}", list.len());
+        bail!(
+            "word list has {} words, expected {EXPECTED_LIST_LEN}",
+            list.len()
+        );
     }
 
     // 1. The slow scramble.
@@ -78,7 +81,9 @@ pub fn code_words(code_public: &[u8; 32]) -> Result<Vec<String>> {
 pub fn my_words() -> Result<Vec<String>> {
     static CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
-    let mut cache = CACHE.lock().map_err(|_| anyhow!("code cache lock poisoned"))?;
+    let mut cache = CACHE
+        .lock()
+        .map_err(|_| anyhow!("code cache lock poisoned"))?;
     if let Some(words) = cache.as_ref() {
         return Ok(words.clone());
     }
@@ -156,7 +161,9 @@ mod tests {
         let second = code_words(&key).unwrap();
         assert_eq!(first, second);
         assert_eq!(first.len(), WORD_COUNT);
-        assert!(first.iter().all(|word| word_list().contains(&word.as_str())));
+        assert!(first
+            .iter()
+            .all(|word| word_list().contains(&word.as_str())));
         assert_ne!(first, code_words(&[43u8; 32]).unwrap());
     }
 
@@ -164,10 +171,12 @@ mod tests {
     fn parse_code_tidies_input_and_rejects_bad_codes() {
         assert_eq!(
             parse_code("  Abacus, ZOOM abacus  zoom abacus "),
-            Some(vec!["abacus", "zoom", "abacus", "zoom", "abacus"]
-                .into_iter()
-                .map(String::from)
-                .collect())
+            Some(
+                vec!["abacus", "zoom", "abacus", "zoom", "abacus"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
         );
         assert_eq!(parse_code("abacus zoom abacus zoom"), None); // only 4 words
         assert_eq!(parse_code("abacus zoom abacus zoom notaword"), None);

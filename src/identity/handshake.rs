@@ -65,11 +65,14 @@ pub async fn exchange(stream: &mut TcpStream, me: &Identity) -> Result<Peer, Str
 
     // 4. Check they signed OUR nonce with the identity key they claimed.
     let mut their_proof = [0u8; 64];
-    stream.read_exact(&mut their_proof).await.map_err(io_error)?;
+    stream
+        .read_exact(&mut their_proof)
+        .await
+        .map_err(io_error)?;
     let their_identity = VerifyingKey::from_bytes(&their_claim.identity_public)
         .map_err(|_| "The other side sent an invalid identity key")?;
-    let signature =
-        Signature::try_from(&their_proof[..]).map_err(|_| "The other side sent an invalid proof")?;
+    let signature = Signature::try_from(&their_proof[..])
+        .map_err(|_| "The other side sent an invalid proof")?;
     their_identity
         .verify(
             &proof_message(&my_nonce, &their_claim.identity_public),

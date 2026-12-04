@@ -155,6 +155,13 @@ fn render_chat(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
             false,
         )
     }
+    let footer = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(if screen.phase == Phase::Chat { 6 } else { 0 }),
+        ])
+        .split(rows[3]);
     frame.render_widget(
         Paragraph::new(if screen.phase == Phase::Chat {
             "[ Enter ] Send    [ PgUp / PgDn ] History    [ Esc ] Disconnect"
@@ -162,8 +169,21 @@ fn render_chat(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
             "[ Enter ] Retry    [ Esc ] Back"
         })
         .style(Style::default().fg(CP_RED_DIM)),
-        rows[3],
+        footer[0],
     );
+    if screen.phase == Phase::Chat {
+        let label = if screen.transport.starts_with("Direct IPv4") {
+            "[IPv4]"
+        } else {
+            "[IPv6]"
+        };
+        frame.render_widget(
+            Paragraph::new(label)
+                .alignment(Alignment::Right)
+                .style(Style::default().fg(CP_RED_DIM).add_modifier(Modifier::DIM)),
+            footer[1],
+        );
+    }
 }
 
 fn render_messages(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
@@ -231,7 +251,7 @@ fn render_chat_header(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
             columns[2],
         );
         frame.render_widget(
-            Paragraph::new("─".repeat(area.width as usize)).style(Style::default().fg(CP_RED_DIM)),
+            Paragraph::new(screen.transport.as_str()).style(Style::default().fg(CP_RED_DIM)),
             Rect::new(area.x, area.y + 1, area.width, 1),
         );
     } else {

@@ -42,6 +42,7 @@ pub enum Phase {
 }
 
 pub enum ChatEvent {
+    TransportChanged(String),
     LocalAddress(Result<String, String>),
     /// The handshake proved who is on the other side; this is their 5-word code.
     PeerIdentified(String),
@@ -69,6 +70,7 @@ pub struct NightfallScreen {
     address_lookup: Option<JoinHandle<()>>,
     redraw: bool,
     peer_code: Option<String>,
+    transport: String,
 }
 impl NightfallScreen {
     pub fn new() -> Self {
@@ -91,6 +93,7 @@ impl NightfallScreen {
             address_lookup: None,
             redraw: false,
             peer_code: None,
+            transport: "Yggdrasil".into(),
         }
     }
 
@@ -115,6 +118,7 @@ impl NightfallScreen {
             }
         };
         self.peer_code = None;
+        self.transport = "Yggdrasil".into();
         self.phase = Phase::Waiting;
         self.invalid = false;
         self.history.clear();
@@ -134,6 +138,10 @@ impl NightfallScreen {
     pub fn poll(&mut self) {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
+                ChatEvent::TransportChanged(transport) => {
+                    self.transport = transport;
+                    self.redraw = true;
+                }
                 ChatEvent::LocalAddress(result) => {
                     self.local_address = match result {
                         Ok(address) => format!("Local IPv6: {address}"),

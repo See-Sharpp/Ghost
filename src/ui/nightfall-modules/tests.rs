@@ -199,7 +199,9 @@ async fn ipv6_pair() -> (TcpStream, TcpStream, [u8; 32]) {
 }
 
 fn encrypted_frame(key: &[u8; 32], message: &[u8]) -> Vec<u8> {
-    let (ciphertext, nonce) = crate::encryption::crypto::encrypt_message(key, message).unwrap();
+    let mut encoded = vec![1, 1];
+    encoded.extend_from_slice(message);
+    let (ciphertext, nonce) = crate::encryption::crypto::encrypt_message(key, &encoded).unwrap();
     let mut frame = Vec::new();
     frame.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
     frame.extend_from_slice(&nonce);
@@ -227,13 +229,22 @@ async fn helpers_support_bidirectional_chat_and_fragmented_messages() {
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == "first"));
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == "second"));
         outgoing.send("reply".into()).await.unwrap();
-        let length = reader.read_u32().await.unwrap() as usize;
-        let mut nonce = [0u8; 12];
-        let mut ciphertext = vec![0u8; length];
-        reader.read_exact(&mut nonce).await.unwrap();
-        reader.read_exact(&mut ciphertext).await.unwrap();
-        let reply = crate::encryption::crypto::decrypt_message(&key, &ciphertext, nonce).unwrap();
-        assert_eq!(reply, b"reply");
+        let reply = loop {
+            let length = reader.read_u32().await.unwrap() as usize;
+            let mut nonce = [0u8; 12];
+            let mut ciphertext = vec![0u8; length];
+            reader.read_exact(&mut nonce).await.unwrap();
+            reader.read_exact(&mut ciphertext).await.unwrap();
+            let plaintext = crate::encryption::crypto::decrypt_message(&key, &ciphertext, nonce).unwrap();
+            let message = crate::connectivity::hybrid_connection::protocol::Message::decode(&plaintext).unwrap();
+            if let crate::connectivity::hybrid_connection::protocol::Message::Chat(_) = message {
+                break message;
+            }
+        };
+        assert_eq!(
+            reply,
+            crate::connectivity::hybrid_connection::protocol::Message::Chat("reply".into())
+        );
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Sent(message) if message == "reply"));
         writer.write_all(&third_frame[5..]).await.unwrap();
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == third_message));
@@ -257,7 +268,9 @@ async fn rejects_oversized_peer_messages() {
             ChatEvent::Connected(_)
         ));
         outbound
-            .write_u32((MAX_MESSAGE_BYTES + 16) as u32)
+            .write_u32(
+                (crate::connectivity::hybrid_connection::protocol::MAX_ENCODED_MESSAGE + 17) as u32,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -451,4 +464,51 @@ fn close_discards_stale_events_and_bounds_history() {
     screen.poll();
     assert!(screen.phase == Phase::Setup);
     assert!(screen.history.is_empty());
+}
+
+#[test]
+fn chat_footer_tracks_active_connection_and_hides_it_when_closed() {
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    for (transport, expected) in [
+        ("Yggdrasil", "[IPv6]"),
+        ("Direct IPv4", "[IPv4]"),
+        ("Direct IPv4 (fallback unavailable)", "[IPv4]"),
+        ("Yggdrasil; retrying IPv4 1/3", "[IPv6]"),
+    ] {
+        screen
+            .events_tx
+            .send(ChatEvent::TransportChanged(transport.into()))
+            .unwrap();
+        screen.poll();
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|frame| render(frame, &screen)).unwrap();
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(120)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let footer = rows
+            .iter()
+            .find(|row| row.contains("[ Enter ] Send"))
+            .unwrap();
+        assert!(footer.contains(expected), "{transport}");
+    }
+    screen.events_tx.send(ChatEvent::Closed(Ok(()))).unwrap();
+    screen.poll();
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|frame| render(frame, &screen)).unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(!text.contains("[IPv4]") && !text.contains("[IPv6]"));
 }

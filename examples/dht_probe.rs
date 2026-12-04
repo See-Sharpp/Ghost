@@ -70,7 +70,9 @@ fn main() -> anyhow::Result<()> {
     let sock = UdpSocket::bind("0.0.0.0:0")?;
     sock.set_read_timeout(Some(Duration::from_millis(300)))?;
 
-    print!("\nIf Windows showed a firewall prompt, click Allow first.\nThen press Enter to start... ");
+    print!(
+        "\nIf Windows showed a firewall prompt, click Allow first.\nThen press Enter to start... "
+    );
     io::stdout().flush()?;
     let mut ignored = String::new();
     io::stdin().read_line(&mut ignored)?;
@@ -144,7 +146,11 @@ fn main() -> anyhow::Result<()> {
                 c_copies += 1;
             }
         }
-        let verdict = if a_copies > 0 { "FOUND A" } else { "only junk / nothing" };
+        let verdict = if a_copies > 0 {
+            "FOUND A"
+        } else {
+            "only junk / nothing"
+        };
         println!("    B{i:<2}: {a_copies:>3} copies of A, {c_copies:>3} copies of C  -> {verdict}");
         if a_copies > 0 {
             b_found_a += 1;
@@ -227,7 +233,13 @@ fn probe_all(
 
 // Ask ONE node: "what do you have for this slot?"
 // This is the standard DHT "get" message, written by hand so we know exactly which node answered.
-fn probe(sock: &UdpSocket, node: SocketAddrV4, target: &[u8; 20], probe_id: &[u8; 20], tx: u16) -> Held {
+fn probe(
+    sock: &UdpSocket,
+    node: SocketAddrV4,
+    target: &[u8; 20],
+    probe_id: &[u8; 20],
+    tx: u16,
+) -> Held {
     let tx_bytes = tx.to_be_bytes();
 
     // The message, in the DHT's own format ("bencode"):

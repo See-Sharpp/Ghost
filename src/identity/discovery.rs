@@ -99,7 +99,9 @@ fn publish_forever(status: &mpsc::Sender<String>) -> Result<()> {
         let wait = match local_address() {
             Ok(address) => {
                 let (note1, note2) = match &published {
-                    Some((last, note1, note2)) if *last == address => (note1.clone(), note2.clone()),
+                    Some((last, note1, note2)) if *last == address => {
+                        (note1.clone(), note2.clone())
+                    }
                     _ => build_notes(&me, &words, address),
                 };
                 let note1_result = dht.put_mutable(note1.clone(), None);
@@ -170,7 +172,9 @@ pub fn lookup_code(words: &[String]) -> Result<Found> {
     }
 
     match owner {
-        Some(_) => bail!("found who owns that code, but not their current address (are they online?)"),
+        Some(_) => {
+            bail!("found who owns that code, but not their current address (are they online?)")
+        }
         None => bail!("nobody found with that code (check the words, or they may be offline)"),
     }
 }

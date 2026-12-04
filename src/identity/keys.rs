@@ -59,8 +59,7 @@ pub fn current() -> Result<Arc<Identity>> {
 
 fn load_or_create_key(store: &mut Store, name: &str) -> Result<SigningKey> {
     if let Some(text) = store.get_as::<String>(name) {
-        let secret =
-            from_hex_32(&text).ok_or_else(|| anyhow!("saved key '{name}' is damaged"))?;
+        let secret = from_hex_32(&text).ok_or_else(|| anyhow!("saved key '{name}' is damaged"))?;
         return Ok(SigningKey::from_bytes(&secret));
     }
 
