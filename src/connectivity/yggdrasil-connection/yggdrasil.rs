@@ -6,6 +6,8 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
+use super::{config, peer_list, setup_platform};
+
 #[derive(Deserialize)]
 struct Release {
     assets: Vec<Asset>,
@@ -28,12 +30,15 @@ const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const LINUX_INSTALL_TIMEOUT: Duration = Duration::from_secs(5);
 const INTERACTIVE_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+const SERVICE_RESTART_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 pub enum YggEvent {
     Checking,
     Running,
     NotFound,
+    NeedsPeers,
+    Configuring,
     Downloading { downloaded: u64, total: Option<u64> },
     Installing,
     Success,
@@ -44,7 +49,12 @@ pub async fn check_yggdrasil(tx: &Sender<YggEvent>) {
     let _ = tx.send(YggEvent::Checking);
 
     let event = if service_running().await {
-        YggEvent::Running
+        match tokio::task::spawn_blocking(config::needs_setup).await {
+            Ok(Ok(false)) => YggEvent::Running,
+            Ok(Ok(true)) => YggEvent::NeedsPeers,
+            Ok(Err(error)) => YggEvent::Failed(error.to_string()),
+            Err(error) => YggEvent::Failed(error.to_string()),
+        }
     } else {
         YggEvent::NotFound
     };
@@ -53,7 +63,11 @@ pub async fn check_yggdrasil(tx: &Sender<YggEvent>) {
 
 pub async fn install_yggdrasil(tx: &Sender<YggEvent>) {
     if service_running().await {
-        let _ = tx.send(YggEvent::Running);
+        let event = match configure_peers(tx).await {
+            Ok(()) => YggEvent::Running,
+            Err(error) => YggEvent::Failed(error.to_string()),
+        };
+        let _ = tx.send(event);
         return;
     }
     let online = tokio::task::spawn_blocking(super::internet_connection::has_internet)
@@ -69,11 +83,30 @@ pub async fn install_yggdrasil(tx: &Sender<YggEvent>) {
         total: None,
     });
 
-    let event = match download_and_install(tx).await {
+    let result = async {
+        download_and_install(tx).await?;
+        configure_peers(tx).await?;
+        Ok::<(), Box<dyn Error>>(())
+    }
+    .await;
+    let event = match result {
         Ok(()) => YggEvent::Success,
         Err(e) => YggEvent::Failed(e.to_string()),
     };
     let _ = tx.send(event);
+}
+
+async fn configure_peers(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error>> {
+    if !tokio::task::spawn_blocking(config::needs_setup).await?? {
+        return Ok(());
+    }
+    let _ = tx.send(YggEvent::Configuring);
+    let peers = peer_list::get_peer_list().await?;
+    setup_platform::configure_peers(&peers).await?;
+    if !wait_for_service(SERVICE_RESTART_TIMEOUT).await {
+        return Err("Yggdrasil did not become ready after peer setup".into());
+    }
+    Ok(())
 }
 
 async fn get_yggdrasil_url(client: &reqwest::Client) -> Result<String, Box<dyn Error>> {

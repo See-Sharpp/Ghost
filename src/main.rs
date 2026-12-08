@@ -8,6 +8,7 @@ mod encryption;
 mod identity;
 mod ui;
 mod utils;
+mod peers;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(300);
 const INPUT_DRAIN_INTERVAL: Duration = Duration::from_millis(10);
@@ -20,6 +21,11 @@ const NUDGE_DURATION: Duration = Duration::from_millis(800);
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
+    if connectivity::yggdrasil_connection::config::handle_setup_command()
+        .map_err(|error| color_eyre::eyre::eyre!("{error:#}"))?
+    {
+        return Ok(());
+    }
     let runtime = tokio::runtime::Runtime::new()?;
     ratatui::run(|terminal| app(terminal, &runtime))?;
     runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
@@ -34,6 +40,11 @@ fn view_for(ygg: &YggEvent) -> (String, String) {
             "Yggdrasil not found".into(),
             "[ Enter ] Download & install".into(),
         ),
+        YggEvent::NeedsPeers => (
+            "Yggdrasil peer setup needs administrator permission".into(),
+            "[ Enter ] Configure peers".into(),
+        ),
+        YggEvent::Configuring => ("Configuring Yggdrasil peers...".into(), String::new()),
         YggEvent::Downloading { downloaded, total } => {
             let text = match total {
                 Some(t) if *t > 0 => format!(
@@ -187,7 +198,6 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         crossterm::event::KeyCode::Char('2') => home_screen.select_index(1),
                         crossterm::event::KeyCode::Char('3') => home_screen.select_index(2),
                         crossterm::event::KeyCode::Char('4') => home_screen.select_index(3),
-                        crossterm::event::KeyCode::Char('5') => home_screen.select_index(4),
                         crossterm::event::KeyCode::Enter => {
                             if home_screen.selected_label() == ui::home::EXIT_MENU_LABEL {
                                 break Ok(());
@@ -216,15 +226,13 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                             }
                             on_main_page = true;
                         }
-                        YggEvent::NotFound | YggEvent::Failed(_) => {
-                            ygg = YggEvent::Downloading {
-                                downloaded: 0,
-                                total: None,
-                            };
+                        YggEvent::NotFound | YggEvent::NeedsPeers | YggEvent::Failed(_) => {
+                            ygg = YggEvent::Checking;
                             spawn_install(runtime, &tx);
                         }
 
                         YggEvent::Checking
+                        | YggEvent::Configuring
                         | YggEvent::Downloading { .. }
                         | YggEvent::Installing => {
                             nudge_until = Some(Instant::now() + NUDGE_DURATION);

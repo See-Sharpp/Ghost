@@ -48,7 +48,7 @@ const TOP_TAG: &str = " GHOST NETWORK ";
 const AWAITING_INPUT: &str = "awaiting input";
 pub const NIGHTFALL_MENU_LABEL: &str = "NIGHTFALL";
 pub const EXIT_MENU_LABEL: &str = "EXIT NODE";
-const MENU_ITEMS: [MenuItem; 5] = [
+const MENU_ITEMS: [MenuItem; 4] = [
     MenuItem {
         id: "01",
         name: NIGHTFALL_MENU_LABEL,
@@ -56,21 +56,16 @@ const MENU_ITEMS: [MenuItem; 5] = [
     },
     MenuItem {
         id: "02",
-        name: "SIGNAL MAP",
-        description: "trace active frequencies",
+        name: "PAST CONNECTIONS",
+        description: "revisit earlier links",
     },
     MenuItem {
         id: "03",
-        name: "BLACKBOX",
-        description: "open sealed archives",
+        name: "BLOCK LIST",
+        description: "review blocked contacts",
     },
     MenuItem {
         id: "04",
-        name: "GHOST PROTOCOL",
-        description: "initialize stealth mode",
-    },
-    MenuItem {
-        id: "05",
         name: EXIT_MENU_LABEL,
         description: "sever the connection",
     },
@@ -85,11 +80,11 @@ const MIN_H: u16 = 18;
 const MAX_STAGE_W: u16 = 132; // content stays centred on ultra-wide terminals
 const CARD_MIN_W: u16 = 56;
 const CARD_MAX_W: u16 = 66;
-const NAME_W: usize = 15;
+const NAME_W: usize = 16;
 const TAGLINE_W: u16 = 31; // "Share these words with a friend"
 /// Columns a menu row needs besides its description:
-/// lead(2) + id(2) + gap(3) + name(15) + gap(2) + marker(1) + trail(1)
-const MENU_FIXED_W: usize = 26;
+/// lead(2) + id(2) + gap(3) + name(16) + gap(2) + marker(1) + trail(1)
+const MENU_FIXED_W: usize = 27;
 
 // 6-row block logo (43 columns). Solid `█` is the face, the box-drawing
 // characters are the shadow, and the two are tinted separately for depth.
@@ -496,7 +491,7 @@ enum Hero {
 }
 
 fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radio_on: bool) {
-    // Card = border(2) + title + rule + menu(5 × item_h) + hints, plus up to 3 optional
+    // Card = border(2) + title + rule + menu(4 × item_h) + hints, plus up to 3 optional
     // rows (gap under rule, gap above hints, top padding) when there is room.
     let (item_h, card_h): (u16, u16) = match area.height {
         20.. => (3, area.height.min(23)),
@@ -669,7 +664,7 @@ fn draw_card(f: &mut Frame, area: Rect, app: &HomeScreen, radio_on: bool, item_h
             Constraint::Length(1),          // 1 title + beacon
             Constraint::Length(1),          // 2 rule
             Constraint::Length(gap_top),    // 3 gap
-            Constraint::Length(item_h * 5), // 4 menu
+            Constraint::Length(item_h * 4), // 4 menu
             Constraint::Length(gap_bottom), // 5 gap
             Constraint::Length(1),          // 6 key hints
             Constraint::Min(0),
@@ -942,7 +937,7 @@ mod tests {
         // The boxed outline marks the big 3-row highlight.
         assert!(render(140, 32, &mut screen, true, 0).contains(&"▔".repeat(20)));
         // Shorter windows (2-row slots) keep the same big highlight, for every item.
-        for idx in 0..5 {
+        for idx in 0..4 {
             screen.select_index(idx);
             assert!(render(140, 24, &mut screen, true, 0).contains(&"▔".repeat(20)));
         }
@@ -953,7 +948,7 @@ mod tests {
         let mut screen = HomeScreen::new();
         let text = render(140, 27, &mut screen, true, 0);
         let row_of = |name: &str| text.lines().position(|l| l.contains(name)).unwrap();
-        assert_eq!(row_of("SIGNAL MAP") - row_of("NIGHTFALL"), 3);
+        assert_eq!(row_of("PAST CONNECTIONS") - row_of("NIGHTFALL"), 3);
     }
 
     #[test]
