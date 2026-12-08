@@ -29,6 +29,7 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 const LOOKUP_ATTEMPTS: usize = 3;
 /// Each fingerprint check costs ~1 second, so don't let junk notes waste too many.
 const MAX_CANDIDATES: usize = 8;
+const LOOKUP_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// One DHT connection shared by the whole app.
 pub fn shared_dht() -> Result<Dht> {
@@ -150,7 +151,7 @@ pub fn lookup_code(words: &[String]) -> Result<Found> {
 
     for attempt in 0..LOOKUP_ATTEMPTS {
         if attempt > 0 {
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(LOOKUP_RETRY_DELAY);
         }
 
         // Step 1: note 1 -> which identity owns this code.

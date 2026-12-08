@@ -43,6 +43,38 @@ const WORD_GAP: &str = "  ";
 const WORDS_H: u16 = 2; // label + one line of words
 
 const RAIL_LEN: usize = 128;
+const HEX_DIGITS: &[u8] = b"0123456789ABCDEF";
+const TOP_TAG: &str = " GHOST NETWORK ";
+const AWAITING_INPUT: &str = "awaiting input";
+pub const NIGHTFALL_MENU_LABEL: &str = "NIGHTFALL";
+pub const EXIT_MENU_LABEL: &str = "EXIT NODE";
+const MENU_ITEMS: [MenuItem; 5] = [
+    MenuItem {
+        id: "01",
+        name: NIGHTFALL_MENU_LABEL,
+        description: "enter the quiet layer",
+    },
+    MenuItem {
+        id: "02",
+        name: "SIGNAL MAP",
+        description: "trace active frequencies",
+    },
+    MenuItem {
+        id: "03",
+        name: "BLACKBOX",
+        description: "open sealed archives",
+    },
+    MenuItem {
+        id: "04",
+        name: "GHOST PROTOCOL",
+        description: "initialize stealth mode",
+    },
+    MenuItem {
+        id: "05",
+        name: EXIT_MENU_LABEL,
+        description: "sever the connection",
+    },
+];
 
 // ─────────────────────────────────────────────────────────────────────────
 //  Layout constants
@@ -74,6 +106,7 @@ const GHOST_LOGO_W: u16 = 43;
 // 2-row fallback for terminals too narrow for the big logo (19 columns).
 const GHOST_LOGO_SMALL: [&str; 2] = ["█▀▀ █ █ █▀█ █▀▀ ▀█▀", "█▄█ █▀█ █▄█ ▄▄█  █ "];
 
+#[derive(Clone)]
 pub struct MenuItem {
     pub id: &'static str,
     pub name: &'static str,
@@ -90,35 +123,9 @@ pub struct HomeScreen {
 impl HomeScreen {
     pub fn new() -> Self {
         HomeScreen {
-            menu_items: vec![
-                MenuItem {
-                    id: "01",
-                    name: "NIGHTFALL",
-                    description: "enter the quiet layer",
-                },
-                MenuItem {
-                    id: "02",
-                    name: "SIGNAL MAP",
-                    description: "trace active frequencies",
-                },
-                MenuItem {
-                    id: "03",
-                    name: "BLACKBOX",
-                    description: "open sealed archives",
-                },
-                MenuItem {
-                    id: "04",
-                    name: "GHOST PROTOCOL",
-                    description: "initialize stealth mode",
-                },
-                MenuItem {
-                    id: "05",
-                    name: "EXIT NODE",
-                    description: "sever the connection",
-                },
-            ],
+            menu_items: MENU_ITEMS.to_vec(),
             selected: 0,
-            message: "awaiting input".to_string(),
+            message: AWAITING_INPUT.to_string(),
             words: Vec::new(),
         }
     }
@@ -129,7 +136,7 @@ impl HomeScreen {
 
     pub fn select_next(&mut self) {
         self.selected = (self.selected + 1) % self.menu_items.len();
-        self.message = "awaiting input".to_string();
+        self.message = AWAITING_INPUT.to_string();
     }
 
     pub fn select_previous(&mut self) {
@@ -138,13 +145,13 @@ impl HomeScreen {
         } else {
             self.selected -= 1;
         }
-        self.message = "awaiting input".to_string();
+        self.message = AWAITING_INPUT.to_string();
     }
 
     pub fn select_index(&mut self, idx: usize) {
         if idx < self.menu_items.len() {
             self.selected = idx;
-            self.message = "awaiting input".to_string();
+            self.message = AWAITING_INPUT.to_string();
         }
     }
 
@@ -235,10 +242,9 @@ pub fn hud_corners(f: &mut Frame, area: Rect, bracket: Color, edge: Color) {
 fn rail_chars() -> &'static [char] {
     static RAIL: OnceLock<Vec<char>> = OnceLock::new();
     RAIL.get_or_init(|| {
-        const HEX: &[u8] = b"0123456789ABCDEF";
         let mut rng = rand::rng();
         (0..RAIL_LEN)
-            .map(|_| *HEX.choose(&mut rng).unwrap_or(&b'0') as char)
+            .map(|_| *HEX_DIGITS.choose(&mut rng).unwrap_or(&b'0') as char)
             .collect()
     })
 }
@@ -263,7 +269,6 @@ pub fn app_frame(f: &mut Frame, area: Rect) -> Rect {
     f.render_widget(block, outer);
     hud_corners(f, outer, CP_YELLOW, CP_RED);
 
-    const TOP_TAG: &str = " GHOST NETWORK ";
     if outer.width as usize > TOP_TAG.len() + 12 {
         f.render_widget(
             Paragraph::new(Line::from(vec![

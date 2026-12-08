@@ -1,8 +1,13 @@
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-pub fn has_internet() -> bool {
-    let address: SocketAddr = "1.1.1.1:53".parse().expect("Couldn't parse address");
+const CONNECTIVITY_ADDRESS: &str = "1.1.1.1:53";
+const CONNECTIVITY_TIMEOUT: Duration = Duration::from_millis(500);
 
-    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+pub fn has_internet() -> bool {
+    let address: SocketAddr = CONNECTIVITY_ADDRESS
+        .parse()
+        .expect("Couldn't parse address");
+
+    TcpStream::connect_timeout(&address, CONNECTIVITY_TIMEOUT).is_ok()
 }

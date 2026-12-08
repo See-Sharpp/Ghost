@@ -6,6 +6,10 @@ use rand::{rng, RngExt};
 use sha2::Sha256;
 use x25519_dalek::{EphemeralSecret, PublicKey};
 
+pub(crate) const NONCE_BYTES: usize = 12;
+pub(crate) const TAG_BYTES: usize = 16;
+const KEY_DERIVATION_LABEL: &[u8] = b"ghost-dek-encryption";
+
 pub fn generate_secret() -> (EphemeralSecret, PublicKey) {
     let mut random = rng();
     let secret_key = EphemeralSecret::random_from_rng(&mut random);
@@ -29,7 +33,7 @@ pub fn derive_encryption_key(shared_secret: [u8; 32]) -> [u8; 32] {
     let hk = Hkdf::<Sha256>::new(None, &shared_secret);
 
     let mut key = [0u8; 32];
-    hk.expand(b"ghost-dek-encryption", &mut key)
+    hk.expand(KEY_DERIVATION_LABEL, &mut key)
         .expect("32 byte is a valid HKDF output length");
     key
 }
@@ -38,7 +42,7 @@ pub fn derive_encryption_key(shared_secret: [u8; 32]) -> [u8; 32] {
 pub fn encrypt_symmetric_key(
     shared_secret: [u8; 32],
     symmetric_key: [u8; 32],
-) -> Result<(Vec<u8>, [u8; 12]), chacha20poly1305::aead::Error> {
+) -> Result<(Vec<u8>, [u8; NONCE_BYTES]), chacha20poly1305::aead::Error> {
     let hkdf = derive_encryption_key(shared_secret);
 
     let cipher = ChaCha20Poly1305::new_from_slice(&hkdf).unwrap();
@@ -53,7 +57,7 @@ pub fn encrypt_symmetric_key(
 pub fn encrypt_message(
     symmetric_key: &[u8; 32],
     message: &[u8],
-) -> Result<(Vec<u8>, [u8; 12]), chacha20poly1305::aead::Error> {
+) -> Result<(Vec<u8>, [u8; NONCE_BYTES]), chacha20poly1305::aead::Error> {
     let cipher = ChaCha20Poly1305::new_from_slice(symmetric_key).unwrap();
     let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
 
@@ -64,7 +68,7 @@ pub fn encrypt_message(
 pub fn decrypt_message(
     symmetric_key: &[u8; 32],
     ciphertext: &[u8],
-    nonce: [u8; 12],
+    nonce: [u8; NONCE_BYTES],
 ) -> Result<Vec<u8>, chacha20poly1305::aead::Error> {
     let cipher = ChaCha20Poly1305::new_from_slice(symmetric_key).unwrap();
 

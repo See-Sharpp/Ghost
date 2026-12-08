@@ -29,13 +29,16 @@ const WORD_KEY_LABEL: &[u8] = b"ghost-word-key-v1";
 
 const SAVED_WORDS: &str = "code_words_v1";
 const SAVED_WORDS_FOR: &str = "code_words_v1_for";
+const WORD_LIST_SOURCE: &str = include_str!("../utils/eff_large_wordlist.txt");
+const SCRAMBLED_BYTES: usize = 32;
+const FINGERPRINT_BYTES: usize = 16;
 
 /// The EFF long word list (7776 words), built into the program.
 /// Each line of the file looks like "11111<tab>abacus"; we keep the word.
 pub fn word_list() -> &'static [&'static str] {
     static LIST: OnceLock<Vec<&'static str>> = OnceLock::new();
     LIST.get_or_init(|| {
-        include_str!("../utils/eff_large_wordlist.txt")
+        WORD_LIST_SOURCE
             .lines()
             .filter_map(|line| line.split_whitespace().last())
             .collect()
@@ -53,17 +56,22 @@ pub fn code_words(code_public: &[u8; 32]) -> Result<Vec<String>> {
     }
 
     // 1. The slow scramble.
-    let params = Params::new(ARGON2_MEMORY_KIB, ARGON2_PASSES, ARGON2_LANES, Some(32))
-        .map_err(|error| anyhow!("argon2 settings: {error}"))?;
+    let params = Params::new(
+        ARGON2_MEMORY_KIB,
+        ARGON2_PASSES,
+        ARGON2_LANES,
+        Some(SCRAMBLED_BYTES),
+    )
+    .map_err(|error| anyhow!("argon2 settings: {error}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut scrambled = [0u8; 32];
+    let mut scrambled = [0u8; SCRAMBLED_BYTES];
     argon2
         .hash_password_into(code_public, CODE_LABEL, &mut scrambled)
         .map_err(|error| anyhow!("argon2: {error}"))?;
 
     // 2. First 16 bytes -> one big number.
-    let mut first_16 = [0u8; 16];
-    first_16.copy_from_slice(&scrambled[..16]);
+    let mut first_16 = [0u8; FINGERPRINT_BYTES];
+    first_16.copy_from_slice(&scrambled[..FINGERPRINT_BYTES]);
     let mut number = u128::from_be_bytes(first_16);
 
     // 3. Divide by 7776 five times; each remainder picks a word.

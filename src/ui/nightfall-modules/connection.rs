@@ -9,6 +9,10 @@ use crate::identity::{code, discovery, handshake, keys};
 
 use crate::ui::nightfall::{ChatEvent, ConnectionRequest};
 
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+const ENCRYPTION_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const IDENTITY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub(super) async fn connect_peer(
     request: ConnectionRequest,
     port: u16,
@@ -23,7 +27,7 @@ pub(super) async fn connect_peer(
             let target = init_connection::build_yggdrasil_address(&ipv6, port)
                 .map_err(|error| error.to_string())?;
             match tokio::time::timeout(
-                Duration::from_secs(10),
+                CONNECTION_TIMEOUT,
                 init_connection::handle_outbound_connection(&target),
             )
             .await
@@ -45,7 +49,7 @@ async fn secure_channel(
     is_initiator: bool,
 ) -> Result<(TcpStream, [u8; 32]), String> {
     let key = tokio::time::timeout(
-        Duration::from_secs(10),
+        ENCRYPTION_HANDSHAKE_TIMEOUT,
         init_connection::perform_handshake(&mut stream, is_initiator),
     )
     .await
@@ -64,7 +68,7 @@ async fn connect_by_code(words: Vec<String>, port: u16) -> Result<(TcpStream, [u
     let target = init_connection::build_yggdrasil_address(&found.address.to_string(), port)
         .map_err(|error| error.to_string())?;
     match tokio::time::timeout(
-        Duration::from_secs(10),
+        CONNECTION_TIMEOUT,
         init_connection::handle_outbound_connection(&target),
     )
     .await
@@ -102,7 +106,7 @@ pub(super) async fn run_session(
 
     let me = keys::current().map_err(|error| error.to_string())?;
     let peer = tokio::time::timeout(
-        Duration::from_secs(15),
+        IDENTITY_HANDSHAKE_TIMEOUT,
         handshake::exchange(&mut stream, &me),
     )
     .await

@@ -1,5 +1,6 @@
 use super::{
-    protocol::Message,
+    direct::DEFAULT_STUN_SERVER,
+    protocol::{Message, MAX_DIRECT_RETRIES},
     quic::{self, Link, Prepared},
     wire,
 };
@@ -17,6 +18,14 @@ use tokio::{
     task::JoinSet,
     time::{interval, Instant},
 };
+
+const PATH_QUEUE_CAPACITY: usize = 128;
+const EVENT_QUEUE_CAPACITY: usize = 128;
+const MESSAGE_WINDOW: usize = 64;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(10);
+const ACK_TIMEOUT: Duration = Duration::from_secs(6);
+const PATH_CLOSED_REASON: &[u8] = b"path closed";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Path {
@@ -37,8 +46,8 @@ struct Active {
 }
 impl Drop for Active {
     fn drop(&mut self) {
-        self.connection.close(0u32.into(), b"path closed");
-        self.link_endpoint.close(0u32.into(), b"path closed");
+        self.connection.close(0u32.into(), PATH_CLOSED_REASON);
+        self.link_endpoint.close(0u32.into(), PATH_CLOSED_REASON);
     }
 }
 
@@ -55,7 +64,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let (tx, mut rx) = channel::channel(128);
+    let (tx, mut rx) = channel::channel(PATH_QUEUE_CAPACITY);
     tasks.spawn(async move {
         let receive = async {
             loop {
@@ -115,7 +124,7 @@ pub(crate) async fn run(
         initiator,
         messages,
         ui,
-        "stun.l.google.com:19302",
+        DEFAULT_STUN_SERVER,
     )
     .await
 }
@@ -138,7 +147,7 @@ async fn run_with_stun(
     let _ = ui.send(ChatEvent::Connected(stream.peer_addr()?.to_string()));
     let _ = ui.send(ChatEvent::TransportChanged("Yggdrasil".into()));
     let mut tasks = JoinSet::new();
-    let (event_tx, mut events) = channel::channel(128);
+    let (event_tx, mut events) = channel::channel(EVENT_QUEUE_CAPACITY);
     let (read, write) = stream.into_split();
     let ygg = spawn_path(
         &mut tasks,
@@ -165,13 +174,13 @@ async fn run_with_stun(
     let mut receive_next = 1u64;
     let mut pending = BTreeMap::<u64, (String, Instant)>::new();
     let mut reordered = BTreeMap::new();
-    let mut tick = interval(Duration::from_secs(2));
+    let mut tick = interval(HEARTBEAT_INTERVAL);
     prepare(&mut tasks, &event_tx, stun, attempt, key, &me, peer);
     loop {
         let mut fallback = false;
         let mut notify_fallback = true;
         tokio::select! {
-            text = messages.recv(), if pending.len() < 64 => {
+            text = messages.recv(), if pending.len() < MESSAGE_WINDOW => {
                 let Some(text) = text else { return Ok(()); };
                 let message = Message::Data { id: next_id, text: text.clone() };
                 message.encode()?;
@@ -195,7 +204,7 @@ async fn run_with_stun(
                         match message {
                             Message::Data { id, text } => {
                                 if id >= receive_next {
-                                    if id - receive_next >= 64 { bail!("Peer exceeded receive window"); }
+                                    if id - receive_next >= MESSAGE_WINDOW as u64 { bail!("Peer exceeded receive window"); }
                                     reordered.entry(id).or_insert(text);
                                     while let Some(text) = reordered.remove(&receive_next) {
                                         let _ = ui.send(ChatEvent::Received(text));
@@ -266,12 +275,12 @@ async fn run_with_stun(
             }
             _ = tick.tick() => {
                 if ygg_alive {
-                    if last_ygg.elapsed() > Duration::from_secs(10) {
+                    if last_ygg.elapsed() > HEARTBEAT_TIMEOUT {
                         ygg_alive = false;
                         if !preferred { bail!("Yggdrasil heartbeat timed out"); }
                     } else { let _ = ygg.try_send(Message::Ping); }
                 }
-                if preferred && pending.values().any(|(_, sent)| sent.elapsed() > Duration::from_secs(6)) {
+                if preferred && pending.values().any(|(_, sent)| sent.elapsed() > ACK_TIMEOUT) {
                     fallback = true;
                 }
             }
@@ -281,7 +290,7 @@ async fn run_with_stun(
                 peer_ready = None; activate = None; establishing = false;
                 attempt_failed = false;
                 ygg.try_send(Message::Retry(attempt)).context("Retry queue full")?;
-                let _ = ui.send(ChatEvent::TransportChanged(format!("Yggdrasil; retrying IPv4 {attempt}/3")));
+                let _ = ui.send(ChatEvent::TransportChanged(format!("Yggdrasil; retrying IPv4 {attempt}/{MAX_DIRECT_RETRIES}")));
                 prepare(&mut tasks, &event_tx, stun, attempt, key, &me, peer);
             }
             _ = tasks.join_next(), if !tasks.is_empty() => {}
@@ -307,7 +316,7 @@ async fn run_with_stun(
                 .context("Fallback queue full")?;
             }
             let _ = ui.send(ChatEvent::TransportChanged("Yggdrasil".into()));
-            if initiator && attempt < 3 && retry_at.is_none() {
+            if initiator && attempt < MAX_DIRECT_RETRIES && retry_at.is_none() {
                 retry_at = Some(Instant::now() + Duration::from_secs(1 << attempt));
             }
         }

@@ -1,6 +1,6 @@
 use crate::encryption::crypto::{
     derive_encryption_key, encrypt_symmetric_key, generate_secret, generate_shared_secret,
-    generate_symmetric_key,
+    generate_symmetric_key, NONCE_BYTES, TAG_BYTES,
 };
 use chacha20poly1305::{aead::Aead, ChaCha20Poly1305, KeyInit};
 use std::error::Error;
@@ -10,19 +10,27 @@ use tokio::net::{TcpListener, TcpStream};
 use x25519_dalek::PublicKey;
 use yggdrasilctl::Endpoint;
 
+#[cfg(unix)]
+const ADMIN_SOCKET: &str = "/var/run/yggdrasil.sock";
+#[cfg(unix)]
+const FALLBACK_ADMIN_SOCKET: &str = "/private/var/run/yggdrasil.sock";
+#[cfg(windows)]
+const ADMIN_ADDRESS: &str = "127.0.0.1:9001";
+const ENCRYPTED_KEY_BYTES: usize = 32 + TAG_BYTES;
+
 // TODO: needed to add ATOMIC BOOLEAN for single connection
 
 pub fn get_ipv6() -> Result<String, Box<dyn Error>> {
     // --- MAC & LINUX CONFIGURATION ---
     #[cfg(unix)]
-    let socket = match std::os::unix::net::UnixStream::connect("/var/run/yggdrasil.sock") {
+    let socket = match std::os::unix::net::UnixStream::connect(ADMIN_SOCKET) {
         Ok(s) => s,
-        Err(_) => std::os::unix::net::UnixStream::connect("/private/var/run/yggdrasil.sock")?,
+        Err(_) => std::os::unix::net::UnixStream::connect(FALLBACK_ADMIN_SOCKET)?,
     };
 
     // --- WINDOWS CONFIGURATION ---
     #[cfg(windows)]
-    let socket = std::net::TcpStream::connect("127.0.0.1:9001")?;
+    let socket = std::net::TcpStream::connect(ADMIN_ADDRESS)?;
 
     let mut client = Endpoint::attach(socket);
 
@@ -100,8 +108,8 @@ pub async fn perform_handshake(
         active_stream.write_all(&encrypted_key).await?;
         symmetric_key
     } else {
-        let mut nonce = [0u8; 12];
-        let mut encrypted_key = [0u8; 48];
+        let mut nonce = [0u8; NONCE_BYTES];
+        let mut encrypted_key = [0u8; ENCRYPTED_KEY_BYTES];
 
         active_stream.read_exact(&mut nonce).await?;
         active_stream.read_exact(&mut encrypted_key).await?;

@@ -10,6 +10,13 @@ use crate::ui::home::{app_frame, CP_CYAN, CP_RED, CP_RED_DIM, CP_WHITE, CP_YELLO
 
 use crate::ui::nightfall::{Mode, NightfallScreen, Phase, CHAT_PORT};
 
+const SETUP_WIDTH: u16 = 72;
+const EXPANDED_HEADER_WIDTH: u16 = 54;
+const RAIL_MARGIN: u16 = 3;
+const IPV4_INDICATOR: &str = "[IPv4]";
+const IPV6_INDICATOR: &str = "[IPv6]";
+const TRANSPORT_INDICATOR_WIDTH: u16 = 6;
+
 fn render_input(
     frame: &mut Frame,
     area: Rect,
@@ -51,7 +58,7 @@ pub fn render(frame: &mut Frame, screen: &NightfallScreen) {
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Min(0),
-            Constraint::Length(area.width.min(72)),
+            Constraint::Length(area.width.min(SETUP_WIDTH)),
             Constraint::Min(0),
         ])
         .split(area);
@@ -136,7 +143,7 @@ fn render_chat(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
             Constraint::Length(1),
         ])
         .split(area);
-    let rail_safe_width = area.width.saturating_sub(3);
+    let rail_safe_width = area.width.saturating_sub(RAIL_MARGIN);
     render_chat_header(
         frame,
         Rect::new(rows[0].x, rows[0].y, rail_safe_width, rows[0].height),
@@ -159,7 +166,11 @@ fn render_chat(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Min(0),
-            Constraint::Length(if screen.phase == Phase::Chat { 6 } else { 0 }),
+            Constraint::Length(if screen.phase == Phase::Chat {
+                TRANSPORT_INDICATOR_WIDTH
+            } else {
+                0
+            }),
         ])
         .split(rows[3]);
     frame.render_widget(
@@ -173,9 +184,9 @@ fn render_chat(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
     );
     if screen.phase == Phase::Chat {
         let label = if screen.transport.starts_with("Direct IPv4") {
-            "[IPv4]"
+            IPV4_INDICATOR
         } else {
-            "[IPv6]"
+            IPV6_INDICATOR
         };
         frame.render_widget(
             Paragraph::new(label)
@@ -228,7 +239,7 @@ fn render_chat_header(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
         ("SESSION: CLOSED", "PEER: DISCONNECTED")
     };
 
-    if area.width >= 54 {
+    if area.width >= EXPANDED_HEADER_WIDTH {
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([

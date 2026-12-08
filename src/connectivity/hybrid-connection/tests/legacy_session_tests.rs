@@ -24,7 +24,7 @@ pub(crate) async fn exchange_messages(
         symmetric_key,
         messages,
         events,
-        "stun.l.google.com:19302",
+        direct::DEFAULT_STUN_SERVER,
     )
     .await
 }

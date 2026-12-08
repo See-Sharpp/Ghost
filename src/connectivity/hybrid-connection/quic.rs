@@ -16,6 +16,21 @@ use tokio::{
 use super::{direct, protocol::DirectOffer};
 use crate::identity::keys::Identity;
 
+const CERTIFICATE_NAME: &str = "ghost.local";
+const OFFER_LABEL: &[u8] = b"ghost-direct-offer-v1";
+const PUNCH_LABEL: &[u8] = b"ghost-punch-v1";
+const PUNCH_MAGIC: &[u8] = b"GHOST-PUNCH-1";
+const ALPN: &[u8] = b"ghost-direct-v1";
+const KEY_EXPORT_LABEL: &[u8] = b"ghost-direct-keys-v1";
+const DIRECT_CONFIRMATION: &[u8] = b"GHOST-DIRECT-1";
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
+const PUNCH_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_INTERVAL: Duration = Duration::from_millis(100);
+const PROBE_OVERLAP_COUNT: usize = 3;
+const PROBE_BUFFER_BYTES: usize = 128;
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(2);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(6);
+
 pub(crate) struct Prepared {
     socket: UdpSocket,
     certificate: CertificateDer<'static>,
@@ -35,7 +50,7 @@ pub(crate) struct Link {
 
 fn binding(key: &[u8; 32], signer: &[u8; 32], receiver: &[u8; 32], offer: &DirectOffer) -> Vec<u8> {
     let mut hash = Sha256::new();
-    hash.update(b"ghost-direct-offer-v1");
+    hash.update(OFFER_LABEL);
     hash.update(key);
     hash.update(signer);
     hash.update(receiver);
@@ -65,7 +80,7 @@ fn prepare_socket(
     me: &Identity,
     peer: &[u8; 32],
 ) -> Result<Prepared> {
-    let generated = rcgen::generate_simple_self_signed(vec!["ghost.local".into()])?;
+    let generated = rcgen::generate_simple_self_signed(vec![CERTIFICATE_NAME.into()])?;
     let certificate = generated.cert.der().clone();
     let private_key = PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
     let mut offer = DirectOffer {
@@ -111,9 +126,9 @@ pub(crate) async fn establish(
     key: [u8; 32],
     client: bool,
 ) -> Result<Link> {
-    timeout(Duration::from_secs(15), async move {
+    timeout(CONNECTION_TIMEOUT, async move {
         let mut hash = Sha256::new();
-        hash.update(b"ghost-punch-v1");
+        hash.update(PUNCH_LABEL);
         hash.update(key);
         let (first, second) = if client {
             (prepared.offer.fingerprint, peer.fingerprint)
@@ -123,12 +138,12 @@ pub(crate) async fn establish(
         hash.update(first);
         hash.update(second);
         hash.update([peer.attempt]);
-        let mut probe = b"GHOST-PUNCH-1".to_vec();
+        let mut probe = PUNCH_MAGIC.to_vec();
         probe.extend_from_slice(&hash.finalize());
         let socket = &prepared.socket;
-        timeout(Duration::from_secs(5), async {
-            let mut tick = interval(Duration::from_millis(100));
-            let mut buffer = [0; 128];
+        timeout(PUNCH_TIMEOUT, async {
+            let mut tick = interval(PROBE_INTERVAL);
+            let mut buffer = [0; PROBE_BUFFER_BYTES];
             loop {
                 tokio::select! {
                     _ = tick.tick() => { socket.send_to(&probe, peer.endpoint).await?; }
@@ -136,9 +151,9 @@ pub(crate) async fn establish(
                         let (length, source) = packet?;
                         if source == peer.endpoint.into() && buffer[..length] == probe {
                             // Leave a short overlap for the peer still doing connectivity checks.
-                            for _ in 0..3 {
+                            for _ in 0..PROBE_OVERLAP_COUNT {
                                 socket.send_to(&probe, peer.endpoint).await?;
-                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                tokio::time::sleep(PROBE_INTERVAL).await;
                             }
 
                             return Ok::<(), anyhow::Error>(());
@@ -165,12 +180,12 @@ pub(crate) async fn establish(
                 vec![prepared.certificate.clone()],
                 prepared.private_key.clone_key().into(),
             )?;
-        server_tls.alpn_protocols = vec![b"ghost-direct-v1".to_vec()];
+        server_tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut server =
             quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(server_tls)?));
         let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(Duration::from_secs(2)));
-        transport.max_idle_timeout(Some(Duration::from_secs(6).try_into()?));
+        transport.keep_alive_interval(Some(KEEP_ALIVE_INTERVAL));
+        transport.max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?));
         transport.max_concurrent_bidi_streams(1u32.into());
         transport.max_concurrent_uni_streams(0u32.into());
         server.transport_config(Arc::new(transport));
@@ -184,17 +199,17 @@ pub(crate) async fn establish(
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_client_auth_cert(vec![prepared.certificate], prepared.private_key.into())?;
-        client_tls.alpn_protocols = vec![b"ghost-direct-v1".to_vec()];
+        client_tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut client_config =
             quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(client_tls)?));
         let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(Duration::from_secs(2)));
-        transport.max_idle_timeout(Some(Duration::from_secs(6).try_into()?));
+        transport.keep_alive_interval(Some(KEEP_ALIVE_INTERVAL));
+        transport.max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?));
         client_config.transport_config(Arc::new(transport));
         endpoint.set_default_client_config(client_config);
         let connection = if client {
             endpoint
-                .connect(peer.endpoint.into(), "ghost.local")?
+                .connect(peer.endpoint.into(), CERTIFICATE_NAME)?
                 .await?
         } else {
             loop {
@@ -223,7 +238,7 @@ pub(crate) async fn establish(
         }
         let mut material = [0u8; 96];
         connection
-            .export_keying_material(&mut material, b"ghost-direct-keys-v1", &key)
+            .export_keying_material(&mut material, KEY_EXPORT_LABEL, &key)
             .map_err(|_| anyhow::anyhow!("QUIC key export failed"))?;
         let (send_key, receive_key) = if client {
             (&material[..32], &material[32..64])
@@ -237,16 +252,16 @@ pub(crate) async fn establish(
         };
         // Confirm mutual TLS completion and make the client-opened stream visible.
         if client {
-            send.write_all(b"GHOST-DIRECT-1").await?;
-            let mut hello = [0; 14];
+            send.write_all(DIRECT_CONFIRMATION).await?;
+            let mut hello = [0; DIRECT_CONFIRMATION.len()];
             recv.read_exact(&mut hello).await?;
-            if &hello != b"GHOST-DIRECT-1" {
+            if hello != DIRECT_CONFIRMATION {
                 bail!("Invalid direct confirmation");
             }
         } else {
-            let mut hello = [0; 14];
+            let mut hello = [0; DIRECT_CONFIRMATION.len()];
             recv.read_exact(&mut hello).await?;
-            if &hello != b"GHOST-DIRECT-1" {
+            if hello != DIRECT_CONFIRMATION {
                 bail!("Invalid direct confirmation");
             }
             send.write_all(&hello).await?;

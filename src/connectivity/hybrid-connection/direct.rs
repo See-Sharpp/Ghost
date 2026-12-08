@@ -13,25 +13,32 @@ use tokio::{
     time::timeout,
 };
 
+pub(super) const DEFAULT_STUN_SERVER: &str = "stun.l.google.com:19302";
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(8);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
+const BINDING_ATTEMPTS: usize = 3;
+const RESPONSE_BUFFER_BYTES: usize = 2048;
+const LOCAL_BIND_ADDRESS: &str = "0.0.0.0:0";
+
 pub async fn discovery_endpoint(stun_server: &str) -> Result<(UdpSocket, SocketAddrV4)> {
-    timeout(Duration::from_secs(8), async {
+    timeout(DISCOVERY_TIMEOUT, async {
         let server = lookup_host(stun_server)
             .await?
             .find(|r| r.is_ipv4())
             .context("No IPv4 address found")?;
 
-        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        let socket = UdpSocket::bind(LOCAL_BIND_ADDRESS).await?;
 
         let mut request = Message::new();
         request.set_type(BINDING_REQUEST);
         request.new_transaction_id()?;
         request.write_header();
 
-        let mut buffer = [0u8; 2048];
+        let mut buffer = [0u8; RESPONSE_BUFFER_BYTES];
 
-        for _ in 0..3 {
+        for _ in 0..BINDING_ATTEMPTS {
             socket.send_to(&request.raw, server).await?;
-            let response = timeout(Duration::from_secs(1), async {
+            let response = timeout(RESPONSE_TIMEOUT, async {
                 loop {
                     let (length, source) = socket.recv_from(&mut buffer).await?;
                     if source != server {

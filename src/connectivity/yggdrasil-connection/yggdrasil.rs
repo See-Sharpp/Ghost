@@ -23,6 +23,11 @@ const YGGDRASIL_URL: &str =
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const API_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(15);
+const USER_AGENT: &str = "ghost-tui";
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const LINUX_INSTALL_TIMEOUT: Duration = Duration::from_secs(5);
+const INTERACTIVE_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone)]
 pub enum YggEvent {
@@ -106,7 +111,7 @@ async fn get_yggdrasil_url(client: &reqwest::Client) -> Result<String, Box<dyn E
 
 async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error>> {
     let client = reqwest::Client::builder()
-        .user_agent("ghost-tui")
+        .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()?;
 
@@ -131,7 +136,7 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
 
         downloaded += chunk.len() as u64;
         file.write_all(&chunk).await?;
-        if last_sent.elapsed().as_millis() > 200 {
+        if last_sent.elapsed().as_millis() > DOWNLOAD_PROGRESS_INTERVAL.as_millis() {
             let _ = tx.send(YggEvent::Downloading { downloaded, total });
             last_sent = Instant::now();
         }
@@ -190,9 +195,9 @@ async fn download_and_install(tx: &Sender<YggEvent>) -> Result<(), Box<dyn Error
     }
 
     let max_wait = if cfg!(target_os = "linux") {
-        Duration::from_secs(5)
+        LINUX_INSTALL_TIMEOUT
     } else {
-        Duration::from_secs(300)
+        INTERACTIVE_INSTALL_TIMEOUT
     };
     if !wait_for_service(max_wait).await {
         return Err(if cfg!(target_os = "linux") {
@@ -214,7 +219,7 @@ async fn wait_for_service(max_wait: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(SERVICE_POLL_INTERVAL).await;
     }
 }
 

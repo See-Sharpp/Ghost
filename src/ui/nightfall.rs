@@ -17,6 +17,9 @@ pub use view::render;
 pub const CHAT_PORT: u16 = 62600;
 pub const MAX_MESSAGE_BYTES: usize = 4096;
 pub const MAX_HISTORY: usize = 100;
+const OUTGOING_QUEUE_CAPACITY: usize = 32;
+const PEER_INPUT_LIMIT: usize = 128;
+const HISTORY_SCROLL_STEP: u16 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -126,7 +129,7 @@ impl NightfallScreen {
         self.input_cursor = 0;
         self.scroll_back = 0;
         self.redraw = true;
-        let (outgoing, messages) = tokio::sync::mpsc::channel(32);
+        let (outgoing, messages) = tokio::sync::mpsc::channel(OUTGOING_QUEUE_CAPACITY);
         self.outgoing = Some(outgoing);
         let events = self.events_tx.clone();
         self.session = Some(runtime.spawn(async move {
@@ -211,11 +214,11 @@ impl NightfallScreen {
         if matches!(self.phase, Phase::Chat | Phase::Closed) {
             match key {
                 KeyCode::PageUp => {
-                    self.scroll_back = self.scroll_back.saturating_add(5);
+                    self.scroll_back = self.scroll_back.saturating_add(HISTORY_SCROLL_STEP);
                     return None;
                 }
                 KeyCode::PageDown => {
-                    self.scroll_back = self.scroll_back.saturating_sub(5);
+                    self.scroll_back = self.scroll_back.saturating_sub(HISTORY_SCROLL_STEP);
                     return None;
                 }
                 _ => {}
@@ -263,7 +266,9 @@ impl NightfallScreen {
             KeyCode::Enter if self.mode == Mode::Listen => {
                 return Some(ConnectionRequest::Listen);
             }
-            _ if self.mode == Mode::Connect && edit_input(&mut self.ipv6, key, 128) => {
+            _ if self.mode == Mode::Connect
+                && edit_input(&mut self.ipv6, key, PEER_INPUT_LIMIT) =>
+            {
                 self.reset_status();
             }
             KeyCode::Enter => {

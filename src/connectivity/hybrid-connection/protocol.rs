@@ -8,6 +8,16 @@ use crate::ui::nightfall::MAX_MESSAGE_BYTES;
 const VERSION: u8 = 1;
 const CHAT: u8 = 1;
 const CANDIDATES: u8 = 2;
+const DIRECT_OFFER: u8 = 3;
+const DATA: u8 = 4;
+const ACK: u8 = 5;
+const READY: u8 = 6;
+const ACTIVATE: u8 = 7;
+const FALLBACK: u8 = 8;
+const RETRY: u8 = 9;
+const PING: u8 = 10;
+const PONG: u8 = 11;
+pub(crate) const MAX_DIRECT_RETRIES: u8 = 3;
 pub(crate) const MAX_ENCODED_MESSAGE: usize = MAX_MESSAGE_BYTES + 9;
 pub(crate) const MAX_CERTIFICATE_BYTES: usize = 2048;
 
@@ -54,11 +64,11 @@ impl Message {
                 validate_endpoint(&offer.endpoint)?;
                 if offer.certificate.is_empty()
                     || offer.certificate.len() > MAX_CERTIFICATE_BYTES
-                    || offer.attempt > 3
+                    || offer.attempt > MAX_DIRECT_RETRIES
                 {
                     return Err(invalid("Invalid direct offer"));
                 }
-                bytes.extend_from_slice(&[3, offer.attempt]);
+                bytes.extend_from_slice(&[DIRECT_OFFER, offer.attempt]);
                 bytes.extend_from_slice(&offer.endpoint.ip().octets());
                 bytes.extend_from_slice(&offer.endpoint.port().to_be_bytes());
                 bytes.extend_from_slice(&(offer.certificate.len() as u16).to_be_bytes());
@@ -71,32 +81,36 @@ impl Message {
                 if *id == 0 {
                     return Err(invalid("Invalid message ID"));
                 }
-                bytes.push(4);
+                bytes.push(DATA);
                 bytes.extend_from_slice(&id.to_be_bytes());
                 bytes.extend_from_slice(text.as_bytes());
             }
             Self::Ack(id) => {
-                bytes.push(5);
+                bytes.push(ACK);
                 bytes.extend_from_slice(&id.to_be_bytes());
             }
             Self::Ready(tag) | Self::Activate(tag) => {
-                bytes.push(if matches!(self, Self::Ready(_)) { 6 } else { 7 });
+                bytes.push(if matches!(self, Self::Ready(_)) {
+                    READY
+                } else {
+                    ACTIVATE
+                });
                 bytes.extend_from_slice(tag);
             }
             Self::Fallback(attempt) => {
-                if *attempt > 3 {
+                if *attempt > MAX_DIRECT_RETRIES {
                     return Err(invalid("Invalid fallback generation"));
                 }
-                bytes.extend_from_slice(&[8, *attempt]);
+                bytes.extend_from_slice(&[FALLBACK, *attempt]);
             }
             Self::Retry(attempt) => {
-                if !(1..=3).contains(attempt) {
+                if !(1..=MAX_DIRECT_RETRIES).contains(attempt) {
                     return Err(invalid("Invalid retry"));
                 }
-                bytes.extend_from_slice(&[9, *attempt]);
+                bytes.extend_from_slice(&[RETRY, *attempt]);
             }
-            Self::Ping => bytes.push(10),
-            Self::Pong => bytes.push(11),
+            Self::Ping => bytes.push(PING),
+            Self::Pong => bytes.push(PONG),
         }
         Ok(bytes)
     }
@@ -120,12 +134,12 @@ impl Message {
                 validate_endpoint(&endpoint)?;
                 Ok(Self::Candidates(endpoint))
             }
-            3 if bytes.len() >= 107 => {
+            DIRECT_OFFER if bytes.len() >= 107 => {
                 let cert_len = u16::from_be_bytes([bytes[9], bytes[10]]) as usize;
                 if cert_len == 0
                     || cert_len > MAX_CERTIFICATE_BYTES
                     || bytes.len() != 107 + cert_len
-                    || bytes[2] > 3
+                    || bytes[2] > MAX_DIRECT_RETRIES
                 {
                     return Err(invalid("Invalid direct offer length"));
                 }
@@ -142,7 +156,7 @@ impl Message {
                     signature: bytes[43 + cert_len..].try_into().unwrap(),
                 }))
             }
-            4 if bytes.len() >= 10 => {
+            DATA if bytes.len() >= 10 => {
                 let id = u64::from_be_bytes(bytes[2..10].try_into().unwrap());
                 let text =
                     std::str::from_utf8(&bytes[10..]).map_err(|_| invalid("Invalid chat UTF-8"))?;
@@ -155,15 +169,19 @@ impl Message {
                     text: text.to_owned(),
                 })
             }
-            5 if bytes.len() == 10 => Ok(Self::Ack(u64::from_be_bytes(
+            ACK if bytes.len() == 10 => Ok(Self::Ack(u64::from_be_bytes(
                 bytes[2..].try_into().unwrap(),
             ))),
-            6 if bytes.len() == 34 => Ok(Self::Ready(bytes[2..].try_into().unwrap())),
-            7 if bytes.len() == 34 => Ok(Self::Activate(bytes[2..].try_into().unwrap())),
-            8 if bytes.len() == 3 && bytes[2] <= 3 => Ok(Self::Fallback(bytes[2])),
-            9 if bytes.len() == 3 && (1..=3).contains(&bytes[2]) => Ok(Self::Retry(bytes[2])),
-            10 if bytes.len() == 2 => Ok(Self::Ping),
-            11 if bytes.len() == 2 => Ok(Self::Pong),
+            READY if bytes.len() == 34 => Ok(Self::Ready(bytes[2..].try_into().unwrap())),
+            ACTIVATE if bytes.len() == 34 => Ok(Self::Activate(bytes[2..].try_into().unwrap())),
+            FALLBACK if bytes.len() == 3 && bytes[2] <= MAX_DIRECT_RETRIES => {
+                Ok(Self::Fallback(bytes[2]))
+            }
+            RETRY if bytes.len() == 3 && (1..=MAX_DIRECT_RETRIES).contains(&bytes[2]) => {
+                Ok(Self::Retry(bytes[2]))
+            }
+            PING if bytes.len() == 2 => Ok(Self::Ping),
+            PONG if bytes.len() == 2 => Ok(Self::Pong),
             _ => Err(invalid("Invalid session message type or length")),
         }
     }

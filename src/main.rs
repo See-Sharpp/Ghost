@@ -9,11 +9,20 @@ mod identity;
 mod ui;
 mod utils;
 
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(300);
+const INPUT_DRAIN_INTERVAL: Duration = Duration::from_millis(10);
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const BLINK_INTERVAL: Duration = Duration::from_millis(500);
+const GLITCH_INTERVAL: Duration = Duration::from_secs(3);
+const GLITCH_FRAME_INTERVAL: Duration = Duration::from_millis(80);
+const GLITCH_FRAMES: u8 = 3;
+const NUDGE_DURATION: Duration = Duration::from_millis(800);
+
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let runtime = tokio::runtime::Runtime::new()?;
     ratatui::run(|terminal| app(terminal, &runtime))?;
-    runtime.shutdown_timeout(Duration::from_millis(300));
+    runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     Ok(())
 }
 
@@ -77,7 +86,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut nudge_until: Option<Instant> = None;
     let mut on_main_page = false;
 
-    while crossterm::event::poll(Duration::from_millis(10))? {
+    while crossterm::event::poll(INPUT_DRAIN_INTERVAL)? {
         let _ = crossterm::event::read();
     }
 
@@ -129,26 +138,26 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
             }
         })?;
 
-        if last_blink.elapsed() >= Duration::from_millis(500) {
+        if last_blink.elapsed() >= BLINK_INTERVAL {
             radio_on = !radio_on;
             last_blink = Instant::now();
         }
 
         if glitch_frame == 0 {
-            if last_glitch.elapsed() >= Duration::from_secs(3) {
+            if last_glitch.elapsed() >= GLITCH_INTERVAL {
                 glitch_frame = 1;
                 last_glitch = Instant::now();
             }
-        } else if last_glitch.elapsed() >= Duration::from_millis(80) {
+        } else if last_glitch.elapsed() >= GLITCH_FRAME_INTERVAL {
             glitch_frame += 1;
             last_glitch = Instant::now();
 
-            if glitch_frame > 3 {
+            if glitch_frame > GLITCH_FRAMES {
                 glitch_frame = 0;
             }
         }
 
-        if crossterm::event::poll(Duration::from_millis(50))? {
+        if crossterm::event::poll(EVENT_POLL_INTERVAL)? {
             if let crossterm::event::Event::Key(key_event) = crossterm::event::read()? {
                 if key_event.kind == crossterm::event::KeyEventKind::Release {
                     continue;
@@ -180,9 +189,10 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         crossterm::event::KeyCode::Char('4') => home_screen.select_index(3),
                         crossterm::event::KeyCode::Char('5') => home_screen.select_index(4),
                         crossterm::event::KeyCode::Enter => {
-                            if home_screen.selected_label() == "EXIT NODE" {
+                            if home_screen.selected_label() == ui::home::EXIT_MENU_LABEL {
                                 break Ok(());
-                            } else if home_screen.selected_label() == "NIGHTFALL" {
+                            } else if home_screen.selected_label() == ui::home::NIGHTFALL_MENU_LABEL
+                            {
                                 nightfall_screen.open(runtime);
                                 on_nightfall_page = true;
                             } else {
@@ -217,7 +227,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         YggEvent::Checking
                         | YggEvent::Downloading { .. }
                         | YggEvent::Installing => {
-                            nudge_until = Some(Instant::now() + Duration::from_millis(800));
+                            nudge_until = Some(Instant::now() + NUDGE_DURATION);
                         }
                     }
                 }
