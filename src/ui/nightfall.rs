@@ -1,12 +1,21 @@
-use std::{collections::VecDeque, net::Ipv6Addr, sync::mpsc};
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+};
 
 use crossterm::event::KeyCode;
 use tokio::{runtime::Runtime, task::JoinHandle};
 
+#[cfg(test)]
 use crate::connectivity::hybrid_connection::init_connection;
 
 #[path = "nightfall-modules/connection.rs"]
 mod connection;
+#[path = "nightfall-modules/recent.rs"]
+mod recent;
 #[path = "nightfall-modules/view.rs"]
 mod view;
 use connection::run_session;
@@ -20,6 +29,16 @@ pub const MAX_HISTORY: usize = 100;
 const OUTGOING_QUEUE_CAPACITY: usize = 32;
 const PEER_INPUT_LIMIT: usize = 128;
 const HISTORY_SCROLL_STEP: u16 = 5;
+const CONNECT_HINT: &str = "Type their 5-word code";
+const SHOWN_RECENT: usize = 3;
+const TIPS: [&str; 5] = [
+    "Share your code, not your IP.",
+    "Word order matters.",
+    "Both peers need Yggdrasil.",
+    "Verify their code before connecting.",
+    "Keep Nightfall open while listening.",
+];
+static NEXT_TIP: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -46,7 +65,7 @@ pub enum Phase {
 
 pub enum ChatEvent {
     TransportChanged(String),
-    LocalAddress(Result<String, String>),
+    MyCode(Result<Vec<String>, String>),
     /// The handshake proved who is on the other side; this is their 5-word code.
     PeerIdentified(String),
     Connected(String),
@@ -58,10 +77,13 @@ pub enum ChatEvent {
 pub struct NightfallScreen {
     mode: Mode,
     phase: Phase,
-    ipv6: String,
+    peer_input: String,
+    my_code: String,
+    recent: Vec<String>,
+    recent_selected: Option<usize>,
+    tip: usize,
     status: String,
     invalid: bool,
-    local_address: String,
     input: String,
     input_cursor: usize,
     history: VecDeque<(bool, String)>,
@@ -70,7 +92,7 @@ pub struct NightfallScreen {
     events_rx: mpsc::Receiver<ChatEvent>,
     outgoing: Option<tokio::sync::mpsc::Sender<String>>,
     session: Option<JoinHandle<()>>,
-    address_lookup: Option<JoinHandle<()>>,
+    code_lookup: Option<JoinHandle<()>>,
     redraw: bool,
     peer_code: Option<String>,
     transport: String,
@@ -79,12 +101,15 @@ impl NightfallScreen {
     pub fn new() -> Self {
         let (events_tx, events_rx) = mpsc::channel();
         Self {
-            mode: Mode::Listen,
+            mode: Mode::Connect,
             phase: Phase::Setup,
-            ipv6: String::new(),
-            status: format!("Ready to listen on port {CHAT_PORT}"),
+            peer_input: String::new(),
+            my_code: "Generating your code...".into(),
+            recent: Vec::new(),
+            recent_selected: None,
+            tip: 0,
+            status: CONNECT_HINT.into(),
             invalid: false,
-            local_address: "Local IPv6 unavailable".into(),
             input: String::new(),
             input_cursor: 0,
             history: VecDeque::new(),
@@ -93,7 +118,7 @@ impl NightfallScreen {
             events_rx,
             outgoing: None,
             session: None,
-            address_lookup: None,
+            code_lookup: None,
             redraw: false,
             peer_code: None,
             transport: "Yggdrasil".into(),
@@ -101,11 +126,16 @@ impl NightfallScreen {
     }
 
     pub fn open(&mut self, runtime: &Runtime) {
-        let events = self.events_tx.clone();
-        self.local_address = "Retrieving local IPv6...".into();
-        self.address_lookup = Some(runtime.spawn_blocking(move || {
-            let result = init_connection::get_ipv6().map_err(|error| error.to_string());
-            let _ = events.send(ChatEvent::LocalAddress(result));
+        self.mode = Mode::Connect;
+        self.peer_input.clear();
+        self.recent = recent::load();
+        self.recent_selected = None;
+        self.tip = NEXT_TIP.fetch_add(1, Ordering::Relaxed) % TIPS.len();
+        self.reset_status();
+        let code_events = self.events_tx.clone();
+        self.code_lookup = Some(runtime.spawn_blocking(move || {
+            let result = crate::identity::code::my_words().map_err(|error| error.to_string());
+            let _ = code_events.send(ChatEvent::MyCode(result));
         }));
     }
 
@@ -114,7 +144,7 @@ impl NightfallScreen {
             return;
         }
         self.status = match &request {
-            ConnectionRequest::Listen => format!("Listening on [::]:{CHAT_PORT}"),
+            ConnectionRequest::Listen => "Listening for a peer...".to_string(),
             ConnectionRequest::Connect(ipv6) => format!("Connecting to [{ipv6}]:{CHAT_PORT}..."),
             ConnectionRequest::ConnectCode(words) => {
                 format!("Looking up {} on the DHT...", words.join(" "))
@@ -145,13 +175,16 @@ impl NightfallScreen {
                     self.transport = transport;
                     self.redraw = true;
                 }
-                ChatEvent::LocalAddress(result) => {
-                    self.local_address = match result {
-                        Ok(address) => format!("Local IPv6: {address}"),
-                        Err(error) => format!("Local IPv6 unavailable: {error}"),
+                ChatEvent::MyCode(result) => {
+                    self.my_code = match result {
+                        Ok(words) => words.join(" ").to_uppercase(),
+                        Err(error) => format!("Code unavailable: {error}"),
                     };
+                    self.redraw = true;
                 }
                 ChatEvent::PeerIdentified(code) => {
+                    recent::push_front(&mut self.recent, &code);
+                    recent::save(&self.recent);
                     self.peer_code = Some(code);
                 }
                 ChatEvent::Connected(peer) => {
@@ -195,7 +228,7 @@ impl NightfallScreen {
     }
 
     fn stop_tasks(&mut self) {
-        for task in [self.session.take(), self.address_lookup.take()]
+        for task in [self.session.take(), self.code_lookup.take()]
             .into_iter()
             .flatten()
         {
@@ -266,24 +299,20 @@ impl NightfallScreen {
             KeyCode::Enter if self.mode == Mode::Listen => {
                 return Some(ConnectionRequest::Listen);
             }
-            _ if self.mode == Mode::Connect
-                && edit_input(&mut self.ipv6, key, PEER_INPUT_LIMIT) =>
-            {
+            KeyCode::Up | KeyCode::Down if self.mode == Mode::Connect => {
+                self.select_recent(key == KeyCode::Down);
+            }
+            _ if self.mode == Mode::Connect && edit_code_input(&mut self.peer_input, key) => {
+                self.recent_selected = None;
                 self.reset_status();
             }
             KeyCode::Enter => {
-                // Accept either a raw IPv6 address or a 5-word code.
-                if let Ok(address) = self.ipv6.trim().parse::<Ipv6Addr>() {
-                    self.status = format!("Peer selected: [{address}]:{CHAT_PORT}");
-                    self.invalid = false;
-                    return Some(ConnectionRequest::Connect(address.to_string()));
-                }
-                if let Some(words) = crate::identity::code::parse_code(&self.ipv6) {
+                if let Some(words) = crate::identity::code::parse_code(&self.peer_input) {
                     self.status = format!("Code selected: {}", words.join(" "));
                     self.invalid = false;
                     return Some(ConnectionRequest::ConnectCode(words));
                 }
-                self.status = "Not a 5-word code or an IPv6 address".to_string();
+                self.status = "Enter exactly 5 words from the word list".to_string();
                 self.invalid = true;
             }
             _ => {}
@@ -291,10 +320,26 @@ impl NightfallScreen {
         None
     }
 
+    fn select_recent(&mut self, forward: bool) {
+        let shown = self.recent.len().min(SHOWN_RECENT);
+        if shown == 0 {
+            return;
+        }
+        let next = match (self.recent_selected, forward) {
+            (None, true) => 0,
+            (None, false) => shown - 1,
+            (Some(index), true) => (index + 1) % shown,
+            (Some(index), false) => (index + shown - 1) % shown,
+        };
+        self.recent_selected = Some(next);
+        self.peer_input = self.recent[next].to_uppercase();
+        self.reset_status();
+    }
+
     fn reset_status(&mut self) {
         self.status = match self.mode {
-            Mode::Listen => format!("Ready to listen on port {CHAT_PORT}"),
-            Mode::Connect => "Type their 5-word code (or an IPv6 address)".to_string(),
+            Mode::Listen => "Ready to listen".to_string(),
+            Mode::Connect => CONNECT_HINT.to_string(),
         };
         self.invalid = false;
     }
@@ -306,12 +351,14 @@ impl Drop for NightfallScreen {
     }
 }
 
-fn edit_input(input: &mut String, key: KeyCode, limit: usize) -> bool {
+/// Peer codes are 5 words: letters and spaces only, shown in capitals.
+fn edit_code_input(input: &mut String, key: KeyCode) -> bool {
     match key {
         KeyCode::Char(character)
-            if character.is_ascii() && !character.is_ascii_control() && input.len() < limit =>
+            if (character.is_ascii_alphabetic() || character == ' ')
+                && input.len() < PEER_INPUT_LIMIT =>
         {
-            input.push(character);
+            input.push(character.to_ascii_uppercase());
         }
         KeyCode::Backspace => {
             input.pop();

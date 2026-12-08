@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 mod connectivity;
 mod encryption;
 mod identity;
+mod peers;
 mod ui;
 mod utils;
-mod peers;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(300);
 const INPUT_DRAIN_INTERVAL: Duration = Duration::from_millis(10);
