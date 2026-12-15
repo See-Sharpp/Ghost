@@ -1,15 +1,17 @@
 use std::{sync::mpsc, time::Duration};
 
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
+use tokio::net::TcpStream;
 
-use crate::connectivity::hybrid_connection::init_connection;
-use crate::encryption::crypto::{decrypt_message, encrypt_message};
+#[cfg(test)]
+pub(super) use crate::connectivity::hybrid_connection::legacy_session_tests::exchange_messages;
+use crate::connectivity::hybrid_connection::{init_connection, session};
 use crate::identity::{code, discovery, handshake, keys};
 
-use crate::ui::nightfall::{ChatEvent, ConnectionRequest, MAX_MESSAGE_BYTES};
+use crate::ui::nightfall::{ChatEvent, ConnectionRequest};
+
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+const ENCRYPTION_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const IDENTITY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) async fn connect_peer(
     request: ConnectionRequest,
@@ -21,18 +23,9 @@ pub(super) async fn connect_peer(
         ConnectionRequest::Listen => init_connection::handle_inbound_connection(port)
             .await
             .map_err(|error| error.to_string()),
-        ConnectionRequest::Connect(ipv6) => {
-            let target = init_connection::build_yggdrasil_address(&ipv6, port)
-                .map_err(|error| error.to_string())?;
-            match tokio::time::timeout(
-                Duration::from_secs(10),
-                init_connection::handle_outbound_connection(&target),
-            )
-            .await
-            {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(_) => Err("Connection timed out".into()),
-            }
+        ConnectionRequest::Connect(ipv6) => connect_by_ipv6(&ipv6, port).await,
+        ConnectionRequest::ConnectSaved { ipv6, .. } => {
+            connect_by_ipv6(&ipv6.to_string(), port).await
         }
         ConnectionRequest::ConnectCode(words) => connect_by_code(words, port)
             .await
@@ -41,13 +34,27 @@ pub(super) async fn connect_peer(
     secure_channel(stream, is_initiator).await
 }
 
+async fn connect_by_ipv6(ipv6: &str, port: u16) -> Result<TcpStream, String> {
+    let target =
+        init_connection::build_yggdrasil_address(ipv6, port).map_err(|error| error.to_string())?;
+    match tokio::time::timeout(
+        CONNECTION_TIMEOUT,
+        init_connection::handle_outbound_connection(&target),
+    )
+    .await
+    {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err("Connection timed out".into()),
+    }
+}
+
 /// Agree on a fresh secret key for encrypting this chat (X25519 key exchange, see init_connection).
 async fn secure_channel(
     mut stream: TcpStream,
     is_initiator: bool,
 ) -> Result<(TcpStream, [u8; 32]), String> {
     let key = tokio::time::timeout(
-        Duration::from_secs(10),
+        ENCRYPTION_HANDSHAKE_TIMEOUT,
         init_connection::perform_handshake(&mut stream, is_initiator),
     )
     .await
@@ -66,7 +73,7 @@ async fn connect_by_code(words: Vec<String>, port: u16) -> Result<(TcpStream, [u
     let target = init_connection::build_yggdrasil_address(&found.address.to_string(), port)
         .map_err(|error| error.to_string())?;
     match tokio::time::timeout(
-        Duration::from_secs(10),
+        CONNECTION_TIMEOUT,
         init_connection::handle_outbound_connection(&target),
     )
     .await
@@ -89,6 +96,11 @@ pub(super) async fn run_session(
     messages: tokio::sync::mpsc::Receiver<String>,
     events: &mpsc::Sender<ChatEvent>,
 ) -> Result<(), String> {
+    let initiator = !matches!(&request, ConnectionRequest::Listen);
+    let expected_words = match &request {
+        ConnectionRequest::ConnectSaved { words, .. } => Some(words.clone()),
+        _ => None,
+    };
     let (mut stream, symmetric_key, expected_identity) = match request {
         ConnectionRequest::ConnectCode(words) => {
             let (stream, identity) = connect_by_code(words, port).await?;
@@ -102,12 +114,37 @@ pub(super) async fn run_session(
     };
 
     let me = keys::current().map_err(|error| error.to_string())?;
-    let peer = tokio::time::timeout(
-        Duration::from_secs(15),
-        handshake::exchange(&mut stream, &me),
+    let (peer, peer_words) = identify_peer(
+        &mut stream,
+        &me,
+        expected_identity,
+        expected_words.as_deref(),
+    )
+    .await?;
+    let _ = events.send(ChatEvent::PeerIdentified(peer_words.join(" ")));
+
+    session::run(
+        stream,
+        symmetric_key,
+        me,
+        peer.identity_public,
+        initiator,
+        messages,
+        events,
     )
     .await
-    .map_err(|_| "The other side didn't answer the Ghost handshake".to_string())??;
+    .map_err(|error| error.to_string())
+}
+
+pub(super) async fn identify_peer(
+    stream: &mut TcpStream,
+    me: &keys::Identity,
+    expected_identity: Option<[u8; 32]>,
+    expected_words: Option<&[String]>,
+) -> Result<(handshake::Peer, Vec<String>), String> {
+    let peer = tokio::time::timeout(IDENTITY_HANDSHAKE_TIMEOUT, handshake::exchange(stream, me))
+        .await
+        .map_err(|_| "The other side didn't answer the Ghost handshake".to_string())??;
 
     // If we looked up a code, whoever answered must be that code's owner.
     if let Some(expected) = expected_identity {
@@ -122,88 +159,10 @@ pub(super) async fn run_session(
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-    let _ = events.send(ChatEvent::PeerIdentified(peer_words.join(" ")));
-
-    exchange_messages(stream, symmetric_key, messages, events)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-pub(super) async fn exchange_messages(
-    stream: TcpStream,
-    symmetric_key: [u8; 32],
-    mut messages: tokio::sync::mpsc::Receiver<String>,
-    events: &mpsc::Sender<ChatEvent>,
-) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-
-    if events
-        .send(ChatEvent::Connected(stream.peer_addr()?.to_string()))
-        .is_err()
-    {
-        return Ok(());
-    }
-    let (mut reader, mut writer) = stream.into_split();
-    let receive = async {
-        loop {
-            let mut length = [0u8; 4];
-            if reader.read(&mut length[..1]).await? == 0 {
-                return Ok(());
-            }
-            reader.read_exact(&mut length[1..]).await?;
-            let length = u32::from_be_bytes(length) as usize;
-            if !(16..MAX_MESSAGE_BYTES + 16).contains(&length) {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "Invalid encrypted message length",
-                ));
-            }
-            let mut nonce = [0u8; 12];
-            let mut ciphertext = vec![0u8; length];
-            reader.read_exact(&mut nonce).await?;
-            reader.read_exact(&mut ciphertext).await?;
-            let plaintext = decrypt_message(&symmetric_key, &ciphertext, nonce)
-                .map_err(|_| Error::new(ErrorKind::InvalidData, "Message authentication failed"))?;
-            let message = String::from_utf8(plaintext)
-                .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
-            if message.chars().any(char::is_control) {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "Peer message contains control characters",
-                ));
-            }
-            if events.send(ChatEvent::Received(message)).is_err() {
-                return Ok(());
-            }
+    if let Some(expected) = expected_words {
+        if peer_words != expected {
+            return Err("Saved address belongs to a different peer".into());
         }
-    };
-    let send = async {
-        while let Some(message) = messages.recv().await {
-            if message.len() >= MAX_MESSAGE_BYTES || message.chars().any(char::is_control) {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "Invalid outgoing message",
-                ));
-            }
-            let (ciphertext, nonce) = encrypt_message(&symmetric_key, message.as_bytes())
-                .map_err(|_| Error::new(ErrorKind::InvalidData, "Message encryption failed"))?;
-            // Binary frames: ciphertext length, nonce, then ciphertext (including its tag).
-            let mut frame = Vec::with_capacity(4 + nonce.len() + ciphertext.len());
-            frame.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&nonce);
-            frame.extend_from_slice(&ciphertext);
-            tokio::time::timeout(Duration::from_secs(10), writer.write_all(&frame))
-                .await
-                .map_err(|_| Error::new(ErrorKind::TimedOut, "Sending timed out"))??;
-            if events.send(ChatEvent::Sent(message)).is_err() {
-                return Ok(());
-            }
-        }
-        Ok(())
-    };
-    // Keep partial reads alive while outgoing messages are processed.
-    tokio::select! {
-        result = receive => result,
-        result = send => result,
     }
+    Ok((peer, peer_words))
 }

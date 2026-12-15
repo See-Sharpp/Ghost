@@ -6,14 +6,29 @@ use std::time::{Duration, Instant};
 mod connectivity;
 mod encryption;
 mod identity;
+mod peers;
 mod ui;
 mod utils;
 
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(300);
+const INPUT_DRAIN_INTERVAL: Duration = Duration::from_millis(10);
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const BLINK_INTERVAL: Duration = Duration::from_millis(500);
+const GLITCH_INTERVAL: Duration = Duration::from_secs(3);
+const GLITCH_FRAME_INTERVAL: Duration = Duration::from_millis(80);
+const GLITCH_FRAMES: u8 = 3;
+const NUDGE_DURATION: Duration = Duration::from_millis(800);
+
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
+    if connectivity::yggdrasil_connection::config::handle_setup_command()
+        .map_err(|error| color_eyre::eyre::eyre!("{error:#}"))?
+    {
+        return Ok(());
+    }
     let runtime = tokio::runtime::Runtime::new()?;
     ratatui::run(|terminal| app(terminal, &runtime))?;
-    runtime.shutdown_timeout(Duration::from_millis(300));
+    runtime.shutdown_timeout(SHUTDOWN_TIMEOUT);
     Ok(())
 }
 
@@ -25,6 +40,11 @@ fn view_for(ygg: &YggEvent) -> (String, String) {
             "Yggdrasil not found".into(),
             "[ Enter ] Download & install".into(),
         ),
+        YggEvent::NeedsPeers => (
+            "Yggdrasil peer setup needs administrator permission".into(),
+            "[ Enter ] Configure peers".into(),
+        ),
+        YggEvent::Configuring => ("Configuring Yggdrasil peers...".into(), String::new()),
         YggEvent::Downloading { downloaded, total } => {
             let text = match total {
                 Some(t) if *t > 0 => format!(
@@ -64,7 +84,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut last_blink = Instant::now();
     let mut home_screen = ui::home::HomeScreen::new();
     let mut nightfall_screen = ui::nightfall::NightfallScreen::new();
+    let mut past_connections_screen = ui::past_connections::PastConnectionsScreen::new();
     let mut on_nightfall_page = false;
+    let mut on_past_connections_page = false;
 
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
@@ -77,7 +99,7 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut nudge_until: Option<Instant> = None;
     let mut on_main_page = false;
 
-    while crossterm::event::poll(Duration::from_millis(10))? {
+    while crossterm::event::poll(INPUT_DRAIN_INTERVAL)? {
         let _ = crossterm::event::read();
     }
 
@@ -116,6 +138,8 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
         terminal.draw(|frame| {
             if on_nightfall_page {
                 ui::nightfall::render(frame, &nightfall_screen);
+            } else if on_past_connections_page {
+                ui::past_connections::render(frame, &mut past_connections_screen);
             } else if on_main_page {
                 ui::home::draw_home(
                     frame,
@@ -129,26 +153,26 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
             }
         })?;
 
-        if last_blink.elapsed() >= Duration::from_millis(500) {
+        if last_blink.elapsed() >= BLINK_INTERVAL {
             radio_on = !radio_on;
             last_blink = Instant::now();
         }
 
         if glitch_frame == 0 {
-            if last_glitch.elapsed() >= Duration::from_secs(3) {
+            if last_glitch.elapsed() >= GLITCH_INTERVAL {
                 glitch_frame = 1;
                 last_glitch = Instant::now();
             }
-        } else if last_glitch.elapsed() >= Duration::from_millis(80) {
+        } else if last_glitch.elapsed() >= GLITCH_FRAME_INTERVAL {
             glitch_frame += 1;
             last_glitch = Instant::now();
 
-            if glitch_frame > 3 {
+            if glitch_frame > GLITCH_FRAMES {
                 glitch_frame = 0;
             }
         }
 
-        if crossterm::event::poll(Duration::from_millis(50))? {
+        if crossterm::event::poll(EVENT_POLL_INTERVAL)? {
             if let crossterm::event::Event::Key(key_event) = crossterm::event::read()? {
                 if key_event.kind == crossterm::event::KeyEventKind::Release {
                     continue;
@@ -160,6 +184,13 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         on_nightfall_page = false;
                     } else if let Some(request) = nightfall_screen.handle_key(key_event.code) {
                         nightfall_screen.start(request, runtime);
+                    }
+                    continue;
+                }
+                if on_past_connections_page {
+                    if past_connections_screen.handle_key(key_event.code) {
+                        on_past_connections_page = false;
+                        terminal.clear()?;
                     }
                     continue;
                 }
@@ -178,13 +209,18 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                         crossterm::event::KeyCode::Char('2') => home_screen.select_index(1),
                         crossterm::event::KeyCode::Char('3') => home_screen.select_index(2),
                         crossterm::event::KeyCode::Char('4') => home_screen.select_index(3),
-                        crossterm::event::KeyCode::Char('5') => home_screen.select_index(4),
                         crossterm::event::KeyCode::Enter => {
-                            if home_screen.selected_label() == "EXIT NODE" {
+                            if home_screen.selected_label() == ui::home::EXIT_MENU_LABEL {
                                 break Ok(());
-                            } else if home_screen.selected_label() == "NIGHTFALL" {
+                            } else if home_screen.selected_label() == ui::home::NIGHTFALL_MENU_LABEL
+                            {
                                 nightfall_screen.open(runtime);
                                 on_nightfall_page = true;
+                            } else if home_screen.selected_label()
+                                == ui::home::PAST_CONNECTIONS_MENU_LABEL
+                            {
+                                past_connections_screen.open();
+                                on_past_connections_page = true;
                             } else {
                                 home_screen.activate_current();
                             }
@@ -206,18 +242,16 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                             }
                             on_main_page = true;
                         }
-                        YggEvent::NotFound | YggEvent::Failed(_) => {
-                            ygg = YggEvent::Downloading {
-                                downloaded: 0,
-                                total: None,
-                            };
+                        YggEvent::NotFound | YggEvent::NeedsPeers | YggEvent::Failed(_) => {
+                            ygg = YggEvent::Checking;
                             spawn_install(runtime, &tx);
                         }
 
                         YggEvent::Checking
+                        | YggEvent::Configuring
                         | YggEvent::Downloading { .. }
                         | YggEvent::Installing => {
-                            nudge_until = Some(Instant::now() + Duration::from_millis(800));
+                            nudge_until = Some(Instant::now() + NUDGE_DURATION);
                         }
                     }
                 }

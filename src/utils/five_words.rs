@@ -4,6 +4,9 @@ use rand::seq::IndexedRandom;
 use serde_json::{Map, Value};
 use std::{fs, path::PathBuf};
 
+const STORE_FILE: &str = "store.json";
+const TEMP_EXTENSION: &str = "json.tmp";
+
 pub struct Store {
     path: PathBuf,
     data: Map<String, Value>,
@@ -16,7 +19,7 @@ impl Store {
         let dir = dirs.data_dir();
         fs::create_dir_all(dir)?;
 
-        let path = dir.join("store.json");
+        let path = dir.join(STORE_FILE);
         let data = match fs::read_to_string(&path) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
             Err(_) => Map::new(),
@@ -55,7 +58,7 @@ impl Store {
     }
 
     fn save(&self) -> Result<()> {
-        let tmp = self.path.with_extension("json.tmp");
+        let tmp = self.path.with_extension(TEMP_EXTENSION);
         fs::write(&tmp, serde_json::to_string_pretty(&self.data)?)?;
         fs::rename(&tmp, &self.path)?;
         Ok(())

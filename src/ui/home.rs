@@ -43,6 +43,34 @@ const WORD_GAP: &str = "  ";
 const WORDS_H: u16 = 2; // label + one line of words
 
 const RAIL_LEN: usize = 128;
+const HEX_DIGITS: &[u8] = b"0123456789ABCDEF";
+const TOP_TAG: &str = " GHOST NETWORK ";
+const AWAITING_INPUT: &str = "awaiting input";
+pub const NIGHTFALL_MENU_LABEL: &str = "NIGHTFALL";
+pub const PAST_CONNECTIONS_MENU_LABEL: &str = "PAST CONNECTIONS";
+pub const EXIT_MENU_LABEL: &str = "EXIT NODE";
+const MENU_ITEMS: [MenuItem; 4] = [
+    MenuItem {
+        id: "01",
+        name: NIGHTFALL_MENU_LABEL,
+        description: "enter the quiet layer",
+    },
+    MenuItem {
+        id: "02",
+        name: PAST_CONNECTIONS_MENU_LABEL,
+        description: "revisit earlier links",
+    },
+    MenuItem {
+        id: "03",
+        name: "BLOCK LIST",
+        description: "review blocked contacts",
+    },
+    MenuItem {
+        id: "04",
+        name: EXIT_MENU_LABEL,
+        description: "sever the connection",
+    },
+];
 
 // ─────────────────────────────────────────────────────────────────────────
 //  Layout constants
@@ -53,11 +81,11 @@ const MIN_H: u16 = 18;
 const MAX_STAGE_W: u16 = 132; // content stays centred on ultra-wide terminals
 const CARD_MIN_W: u16 = 56;
 const CARD_MAX_W: u16 = 66;
-const NAME_W: usize = 15;
+const NAME_W: usize = 16;
 const TAGLINE_W: u16 = 31; // "Share these words with a friend"
 /// Columns a menu row needs besides its description:
-/// lead(2) + id(2) + gap(3) + name(15) + gap(2) + marker(1) + trail(1)
-const MENU_FIXED_W: usize = 26;
+/// lead(2) + id(2) + gap(3) + name(16) + gap(2) + marker(1) + trail(1)
+const MENU_FIXED_W: usize = 27;
 
 // 6-row block logo (43 columns). Solid `█` is the face, the box-drawing
 // characters are the shadow, and the two are tinted separately for depth.
@@ -74,6 +102,7 @@ const GHOST_LOGO_W: u16 = 43;
 // 2-row fallback for terminals too narrow for the big logo (19 columns).
 const GHOST_LOGO_SMALL: [&str; 2] = ["█▀▀ █ █ █▀█ █▀▀ ▀█▀", "█▄█ █▀█ █▄█ ▄▄█  █ "];
 
+#[derive(Clone)]
 pub struct MenuItem {
     pub id: &'static str,
     pub name: &'static str,
@@ -90,35 +119,9 @@ pub struct HomeScreen {
 impl HomeScreen {
     pub fn new() -> Self {
         HomeScreen {
-            menu_items: vec![
-                MenuItem {
-                    id: "01",
-                    name: "NIGHTFALL",
-                    description: "enter the quiet layer",
-                },
-                MenuItem {
-                    id: "02",
-                    name: "SIGNAL MAP",
-                    description: "trace active frequencies",
-                },
-                MenuItem {
-                    id: "03",
-                    name: "BLACKBOX",
-                    description: "open sealed archives",
-                },
-                MenuItem {
-                    id: "04",
-                    name: "GHOST PROTOCOL",
-                    description: "initialize stealth mode",
-                },
-                MenuItem {
-                    id: "05",
-                    name: "EXIT NODE",
-                    description: "sever the connection",
-                },
-            ],
+            menu_items: MENU_ITEMS.to_vec(),
             selected: 0,
-            message: "awaiting input".to_string(),
+            message: AWAITING_INPUT.to_string(),
             words: Vec::new(),
         }
     }
@@ -129,7 +132,7 @@ impl HomeScreen {
 
     pub fn select_next(&mut self) {
         self.selected = (self.selected + 1) % self.menu_items.len();
-        self.message = "awaiting input".to_string();
+        self.message = AWAITING_INPUT.to_string();
     }
 
     pub fn select_previous(&mut self) {
@@ -138,13 +141,13 @@ impl HomeScreen {
         } else {
             self.selected -= 1;
         }
-        self.message = "awaiting input".to_string();
+        self.message = AWAITING_INPUT.to_string();
     }
 
     pub fn select_index(&mut self, idx: usize) {
         if idx < self.menu_items.len() {
             self.selected = idx;
-            self.message = "awaiting input".to_string();
+            self.message = AWAITING_INPUT.to_string();
         }
     }
 
@@ -235,10 +238,9 @@ pub fn hud_corners(f: &mut Frame, area: Rect, bracket: Color, edge: Color) {
 fn rail_chars() -> &'static [char] {
     static RAIL: OnceLock<Vec<char>> = OnceLock::new();
     RAIL.get_or_init(|| {
-        const HEX: &[u8] = b"0123456789ABCDEF";
         let mut rng = rand::rng();
         (0..RAIL_LEN)
-            .map(|_| *HEX.choose(&mut rng).unwrap_or(&b'0') as char)
+            .map(|_| *HEX_DIGITS.choose(&mut rng).unwrap_or(&b'0') as char)
             .collect()
     })
 }
@@ -263,7 +265,6 @@ pub fn app_frame(f: &mut Frame, area: Rect) -> Rect {
     f.render_widget(block, outer);
     hud_corners(f, outer, CP_YELLOW, CP_RED);
 
-    const TOP_TAG: &str = " GHOST NETWORK ";
     if outer.width as usize > TOP_TAG.len() + 12 {
         f.render_widget(
             Paragraph::new(Line::from(vec![
@@ -491,7 +492,7 @@ enum Hero {
 }
 
 fn draw_body(f: &mut Frame, area: Rect, app: &HomeScreen, glitch_frame: u8, radio_on: bool) {
-    // Card = border(2) + title + rule + menu(5 × item_h) + hints, plus up to 3 optional
+    // Card = border(2) + title + rule + menu(4 × item_h) + hints, plus up to 3 optional
     // rows (gap under rule, gap above hints, top padding) when there is room.
     let (item_h, card_h): (u16, u16) = match area.height {
         20.. => (3, area.height.min(23)),
@@ -664,7 +665,7 @@ fn draw_card(f: &mut Frame, area: Rect, app: &HomeScreen, radio_on: bool, item_h
             Constraint::Length(1),          // 1 title + beacon
             Constraint::Length(1),          // 2 rule
             Constraint::Length(gap_top),    // 3 gap
-            Constraint::Length(item_h * 5), // 4 menu
+            Constraint::Length(item_h * 4), // 4 menu
             Constraint::Length(gap_bottom), // 5 gap
             Constraint::Length(1),          // 6 key hints
             Constraint::Min(0),
@@ -937,7 +938,7 @@ mod tests {
         // The boxed outline marks the big 3-row highlight.
         assert!(render(140, 32, &mut screen, true, 0).contains(&"▔".repeat(20)));
         // Shorter windows (2-row slots) keep the same big highlight, for every item.
-        for idx in 0..5 {
+        for idx in 0..4 {
             screen.select_index(idx);
             assert!(render(140, 24, &mut screen, true, 0).contains(&"▔".repeat(20)));
         }
@@ -948,7 +949,7 @@ mod tests {
         let mut screen = HomeScreen::new();
         let text = render(140, 27, &mut screen, true, 0);
         let row_of = |name: &str| text.lines().position(|l| l.contains(name)).unwrap();
-        assert_eq!(row_of("SIGNAL MAP") - row_of("NIGHTFALL"), 3);
+        assert_eq!(row_of("PAST CONNECTIONS") - row_of("NIGHTFALL"), 3);
     }
 
     #[test]

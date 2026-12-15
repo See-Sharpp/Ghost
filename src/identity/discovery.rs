@@ -29,6 +29,7 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(60);
 const LOOKUP_ATTEMPTS: usize = 3;
 /// Each fingerprint check costs ~1 second, so don't let junk notes waste too many.
 const MAX_CANDIDATES: usize = 8;
+const LOOKUP_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// One DHT connection shared by the whole app.
 pub fn shared_dht() -> Result<Dht> {
@@ -99,7 +100,9 @@ fn publish_forever(status: &mpsc::Sender<String>) -> Result<()> {
         let wait = match local_address() {
             Ok(address) => {
                 let (note1, note2) = match &published {
-                    Some((last, note1, note2)) if *last == address => (note1.clone(), note2.clone()),
+                    Some((last, note1, note2)) if *last == address => {
+                        (note1.clone(), note2.clone())
+                    }
                     _ => build_notes(&me, &words, address),
                 };
                 let note1_result = dht.put_mutable(note1.clone(), None);
@@ -148,7 +151,7 @@ pub fn lookup_code(words: &[String]) -> Result<Found> {
 
     for attempt in 0..LOOKUP_ATTEMPTS {
         if attempt > 0 {
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(LOOKUP_RETRY_DELAY);
         }
 
         // Step 1: note 1 -> which identity owns this code.
@@ -170,7 +173,9 @@ pub fn lookup_code(words: &[String]) -> Result<Found> {
     }
 
     match owner {
-        Some(_) => bail!("found who owns that code, but not their current address (are they online?)"),
+        Some(_) => {
+            bail!("found who owns that code, but not their current address (are they online?)")
+        }
         None => bail!("nobody found with that code (check the words, or they may be offline)"),
     }
 }

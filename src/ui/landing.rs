@@ -14,6 +14,11 @@ const TAGLINE: &str = "// PRIVATE • DIRECT • INVISIBLE //";
 const QUIT: &str = "[ Q ] Quit";
 
 const VERSION: &str = "v0.1.0 ";
+const CENTERED_PANEL_COLUMNS: [Constraint; 3] = [
+    Constraint::Percentage(30),
+    Constraint::Percentage(40),
+    Constraint::Percentage(30),
+];
 
 const LOGO: &str = r#"
            ██████╗   ██╗  ██╗  ██████╗  ███████╗ ████████╗
@@ -95,20 +100,12 @@ pub fn render(
 
     let connecting_area = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(30),
-            Constraint::Percentage(40),
-            Constraint::Percentage(30),
-        ])
+        .constraints(CENTERED_PANEL_COLUMNS)
         .split(chunks[5]);
 
     let controls_container = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(30),
-            Constraint::Percentage(40),
-            Constraint::Percentage(30),
-        ])
+        .constraints(CENTERED_PANEL_COLUMNS)
         .split(chunks[7]);
 
     let controls_area = Layout::default()

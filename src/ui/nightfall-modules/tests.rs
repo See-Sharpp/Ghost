@@ -7,16 +7,164 @@ use tokio::{
 };
 
 #[test]
-fn input_editing_preserves_character_and_length_limits() {
-    let mut input = "ab".to_string();
-    assert!(edit_input(&mut input, KeyCode::Char('c'), 3));
-    assert!(!edit_input(&mut input, KeyCode::Char('d'), 3));
-    assert!(!edit_input(&mut input, KeyCode::Char('\n'), 3));
-    assert!(!edit_input(&mut input, KeyCode::Char('\u{e9}'), 3));
-    assert_eq!(input, "abc");
-    assert!(edit_input(&mut input, KeyCode::Backspace, 3));
-    assert_eq!(input, "ab");
-    assert!(!edit_input(&mut input, KeyCode::Enter, 3));
+fn peer_input_accepts_alias_characters_and_keeps_capital_display() {
+    let mut input = String::new();
+    for character in "ab c1-é".chars() {
+        edit_code_input(&mut input, KeyCode::Char(character));
+    }
+    assert_eq!(input, "AB C1-");
+    assert!(edit_code_input(&mut input, KeyCode::Backspace));
+    assert_eq!(input, "AB C1");
+    assert!(!edit_code_input(&mut input, KeyCode::Enter));
+}
+
+#[test]
+fn alias_resolves_case_insensitively_to_the_saved_five_word_code() {
+    let fixture = crate::peers::store_peers::tests::Fixture::new();
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    fixture.add(words.clone(), Some("Alice-1".into())).unwrap();
+    let mut screen = NightfallScreen::new();
+    for character in "aLiCe-1".chars() {
+        screen.handle_key(KeyCode::Char(character));
+    }
+    let request = screen.handle_key_with_lookup(KeyCode::Enter, |alias| fixture.load(alias));
+    assert_eq!(request, Some(ConnectionRequest::ConnectCode(words)));
+    assert!(!screen.invalid);
+
+    let alias = "ABIDING ABIDE ABDOMINAL ABDOMEN ABACUS";
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    fixture.modify(words.clone(), alias.into()).unwrap();
+    screen.peer_input = alias.into();
+    assert_eq!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |alias| fixture.load(alias)),
+        Some(ConnectionRequest::ConnectCode(words))
+    );
+}
+
+#[test]
+fn saved_aliases_codes_and_recent_selections_connect_using_the_saved_ipv6() {
+    let fixture = crate::peers::store_peers::tests::Fixture::new();
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    let ipv6 = "200:abcd::1".parse().unwrap();
+    fixture
+        .add_with_ipv6(words.clone(), Some("Alice-1".into()), ipv6)
+        .unwrap();
+    for input in ["ALICE-1", "ABACUS, ABDOMEN ABDOMINAL ABIDE ABIDING"] {
+        let mut screen = NightfallScreen::new();
+        screen.peer_input = input.into();
+        let request = screen.handle_key_with_lookup(KeyCode::Enter, |input| {
+            Ok(fixture.load(input.clone())?.or_else(|| {
+                let words = code::parse_code(&input)?;
+                fixture
+                    .list()
+                    .unwrap()
+                    .into_iter()
+                    .find(|peer| peer.words == words)
+            }))
+        });
+        assert_eq!(
+            request,
+            Some(ConnectionRequest::ConnectSaved {
+                ipv6,
+                words: words.clone(),
+            })
+        );
+        assert!(!screen.invalid);
+    }
+
+    let mut screen = NightfallScreen::new();
+    screen.recent = vec![words.join(" ")];
+    screen.handle_key(KeyCode::Down);
+    assert_eq!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |_| {
+            Ok(fixture.list()?.into_iter().next())
+        }),
+        Some(ConnectionRequest::ConnectSaved { ipv6, words })
+    );
+}
+
+#[test]
+fn unknown_alias_and_lookup_failures_do_not_start_a_connection() {
+    let mut screen = NightfallScreen::new();
+    screen.peer_input = "MISSING".into();
+    assert_eq!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |_| Ok(None)),
+        None
+    );
+    assert!(screen.invalid);
+    screen.handle_key_with_lookup(KeyCode::Enter, |_| Err(anyhow::anyhow!("bad JSON")));
+    assert!(screen.status.contains("bad JSON"));
+
+    screen.peer_input = "ABACUS ABDOMEN ABDOMINAL ABIDE ABIDING".into();
+    assert!(matches!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |_| Err(anyhow::anyhow!("bad JSON"))),
+        Some(ConnectionRequest::ConnectCode(_))
+    ));
+}
+
+#[test]
+fn only_successful_identified_connections_are_saved_and_existing_aliases_survive() {
+    let fixture = crate::peers::store_peers::tests::Fixture::new();
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::PeerIdentified(words.join(" ")))
+        .unwrap();
+    assert!(
+        !screen.poll_with_store(|words, alias, ipv6| { fixture.add_with_ipv6(words, alias, ipv6) })
+    );
+    assert!(fixture.list().unwrap().is_empty());
+    screen
+        .events_tx
+        .send(ChatEvent::Closed(Err("failed".into())))
+        .unwrap();
+    screen.poll_with_store(|words, alias, ipv6| fixture.add_with_ipv6(words, alias, ipv6));
+    assert!(fixture.list().unwrap().is_empty());
+
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[200:abcd::1]:62600".into()))
+        .unwrap();
+    assert!(screen.poll_with_store(|words, alias, ipv6| {
+        assert!(alias.is_none());
+        assert_eq!(ipv6, "200:abcd::1".parse::<Ipv6Addr>().unwrap());
+        fixture.add_with_ipv6(words, alias, ipv6)
+    }));
+    assert_eq!(fixture.list().unwrap()[0].words, words);
+    assert!(fixture.list().unwrap()[0].alias.is_none());
+    assert_eq!(
+        fixture.list().unwrap()[0].ipv6,
+        Some("200:abcd::1".parse().unwrap())
+    );
+    fixture.modify(words.clone(), "Friend".into()).unwrap();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[200:abcd::2]:51847".into()))
+        .unwrap();
+    screen.poll_with_store(|words, alias, ipv6| fixture.add_with_ipv6(words, alias, ipv6));
+    let saved = fixture.list().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].alias.as_deref(), Some("friend"));
+    assert_eq!(saved[0].ipv6, Some("200:abcd::2".parse().unwrap()));
+}
+
+#[test]
+fn storage_failure_is_visible_without_closing_the_chat() {
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::PeerIdentified(
+            "abacus abdomen abdominal abide abiding".into(),
+        ))
+        .unwrap();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    screen.poll_with_store(|_, _, _| Err(anyhow::anyhow!("disk full")));
+    assert!(screen.phase == Phase::Chat);
+    assert!(render_setup_text(&screen).contains("Peer not saved: disk full"));
 }
 
 #[test]
@@ -71,29 +219,31 @@ fn waiting_requests_full_redraw_only_once() {
 }
 
 #[test]
-fn confirms_ipv6_without_connecting() {
+fn connects_with_a_typed_five_word_code() {
     let mut screen = NightfallScreen::new();
-    screen.handle_key(KeyCode::Tab);
-    for character in "  ::1  ".chars() {
+    for character in "  abacus abdomen abdominal abide abiding".chars() {
         screen.handle_key(KeyCode::Char(character));
     }
     assert_eq!(
-        screen.handle_key(KeyCode::Enter),
-        Some(ConnectionRequest::Connect("::1".into()))
+        screen.peer_input,
+        "  ABACUS ABDOMEN ABDOMINAL ABIDE ABIDING"
     );
-    assert_eq!(screen.status, "Peer selected: [::1]:62600");
+    let request = screen.handle_key_with_lookup(KeyCode::Enter, |_| Ok(None));
+    assert!(matches!(request, Some(ConnectionRequest::ConnectCode(words)) if words.len() == 5));
     assert!(!screen.invalid);
 }
 
 #[test]
-fn rejects_empty_ipv4_and_invalid_addresses() {
-    for input in ["", "   ", "127.0.0.1", "not-an-ip", "[::1]:62600"] {
+fn rejects_anything_but_five_listed_words() {
+    for input in ["", "   ", "abacus", "abacus abdomen abdominal abide zzzzz"] {
         let mut screen = NightfallScreen::new();
-        screen.handle_key(KeyCode::Tab);
         for character in input.chars() {
             screen.handle_key(KeyCode::Char(character));
         }
-        assert_eq!(screen.handle_key(KeyCode::Enter), None);
+        assert_eq!(
+            screen.handle_key_with_lookup(KeyCode::Enter, |_| Ok(None)),
+            None
+        );
         assert!(screen.invalid, "accepted {input:?}");
     }
 }
@@ -101,23 +251,103 @@ fn rejects_empty_ipv4_and_invalid_addresses() {
 #[test]
 fn typing_and_backspace_reset_validation() {
     let mut screen = NightfallScreen::new();
-    screen.handle_key(KeyCode::Tab);
     screen.handle_key(KeyCode::Enter);
+    assert!(screen.invalid);
     screen.handle_key(KeyCode::Char('q'));
-    assert_eq!(screen.ipv6, "q");
+    assert_eq!(screen.peer_input, "Q");
     assert!(!screen.invalid);
     screen.handle_key(KeyCode::Backspace);
-    assert!(screen.ipv6.is_empty());
+    assert!(screen.peer_input.is_empty());
+}
+
+#[test]
+fn starts_in_connect_mode_and_tab_switches_to_listen() {
+    let mut screen = NightfallScreen::new();
+    assert!(screen.mode == Mode::Connect);
+    screen.handle_key(KeyCode::Tab);
+    assert!(screen.mode == Mode::Listen);
+    assert_eq!(
+        screen.handle_key(KeyCode::Enter),
+        Some(ConnectionRequest::Listen)
+    );
+}
+
+#[test]
+fn arrows_pick_recent_peers_and_fill_the_input() {
+    let mut screen = NightfallScreen::new();
+    screen.handle_key(KeyCode::Down);
+    assert!(screen.peer_input.is_empty());
+    screen.recent = vec!["one two three four five".into(), "a b c d e".into()];
+    screen.handle_key(KeyCode::Down);
+    assert_eq!(screen.peer_input, "ONE TWO THREE FOUR FIVE");
+    screen.handle_key(KeyCode::Down);
+    assert_eq!(screen.peer_input, "A B C D E");
+    screen.handle_key(KeyCode::Up);
+    assert_eq!(screen.recent_selected, Some(0));
+}
+
+#[test]
+fn recent_peers_are_deduplicated_newest_first_and_capped() {
+    let mut list = Vec::new();
+    for index in 0..15 {
+        recent::push_front(&mut list, &format!("peer {index}"));
+    }
+    recent::push_front(&mut list, "peer 12");
+    assert_eq!(list.len(), recent::MAX_RECENT);
+    assert_eq!(list[0], "peer 12");
+    assert_eq!(list.iter().filter(|code| *code == "peer 12").count(), 1);
+}
+
+fn render_setup_text(screen: &NightfallScreen) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|frame| render(frame, screen)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+#[test]
+fn setup_shows_recent_peers_tip_and_own_code() {
+    let mut screen = NightfallScreen::new();
+    let text = render_setup_text(&screen);
+    assert!(text.contains("No past connections"));
+    assert!(text.contains(" TIP "));
+    assert!(!text.contains("62600"));
+    assert!(!text.contains("IPv6"));
+    assert!(!text.contains("One code. One private connection."));
+    assert!(!text.contains("MAKE A CONNECTION"));
+    assert!(!text.contains(CONNECT_HINT));
+    screen.handle_key(KeyCode::Enter);
+    assert!(render_setup_text(&screen).contains(CONNECT_HINT));
+    screen.recent = vec!["one two three four five".into()];
+    assert!(render_setup_text(&screen).contains("ONE TWO THREE FOUR FIVE"));
+
+    screen.my_code = "ALPHA BRAVO CHARLIE DELTA ECHO".into();
+    screen.handle_key(KeyCode::Tab);
+    let text = render_setup_text(&screen);
+    assert!(text.contains("ALPHA BRAVO CHARLIE DELTA ECHO"));
+    assert!(text.contains("RECENT PEERS"));
 }
 
 #[test]
 fn renders_prompt_and_survives_small_terminals() {
     let mut screen = NightfallScreen::new();
-    screen.handle_key(KeyCode::Tab);
-    for (width, height) in [(120, 36), (80, 24), (30, 8), (5, 3), (1, 1)] {
+    for (width, height) in [
+        (160, 48),
+        (120, 36),
+        (80, 24),
+        (78, 22),
+        (30, 8),
+        (5, 3),
+        (1, 1),
+    ] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| render(frame, &screen)).unwrap();
-        if width == 120 {
+        if width >= 78 {
             let lines: Vec<String> = terminal
                 .backend()
                 .buffer()
@@ -125,23 +355,26 @@ fn renders_prompt_and_survives_small_terminals() {
                 .chunks(width as usize)
                 .map(|row| row.iter().map(|cell| cell.symbol()).collect())
                 .collect();
-            let column = |text: &str| {
+            let position = |text: &str| {
                 lines
                     .iter()
-                    .find_map(|line| line.find(text))
+                    .enumerate()
+                    .find_map(|(row, line)| line.find(text).map(|column| (column, row)))
                     .expect("expected text in Nightfall setup")
             };
-            let title_row = lines
-                .iter()
-                .position(|line| line.contains("Nightfall"))
-                .expect("expected title in Nightfall setup");
-            assert_eq!(title_row, 2);
-            assert_eq!(column("Listen"), column("Local IPv6"));
+            let connection = position(" CONNECTION ");
+            let recent = position(" RECENT PEERS ");
+            let field = position("ALIAS OR 5 WORDS");
+            assert_eq!(connection.1, recent.1, "panels must share a top edge");
+            assert!(field.0 < recent.0, "peer list belongs beside the input");
+            assert!(position(" TIP ").1 > field.1);
+            assert!(position("ENTER  /  CONNECT").1 > field.1);
             let text = lines.concat();
-            assert!(text.contains("Nightfall"));
-            assert!(text.contains("Peer code or IPv6"));
+            assert!(text.contains("N I G H T F A L L"));
+            assert!(text.contains("No past connections"));
+            assert!(!text.contains("IPv6"));
         }
-        for character in "200:1234:5678:9abc:def0:1234:5678:9abc".chars() {
+        for character in "alpha bravo charlie".chars() {
             screen.handle_key(KeyCode::Char(character));
         }
         terminal.draw(|frame| render(frame, &screen)).unwrap();
@@ -149,29 +382,108 @@ fn renders_prompt_and_survives_small_terminals() {
 }
 
 #[test]
-fn listen_does_not_require_or_validate_a_peer_ip() {
+fn listen_does_not_require_a_peer_code() {
     let mut screen = NightfallScreen::new();
+    screen.handle_key(KeyCode::Tab);
     assert_eq!(
         screen.handle_key(KeyCode::Enter),
         Some(ConnectionRequest::Listen)
     );
-    screen.ipv6 = "not-an-ip".into();
+    screen.peer_input = "not a code".into();
     assert_eq!(
         screen.handle_key(KeyCode::Enter),
         Some(ConnectionRequest::Listen)
     );
     assert!(!screen.invalid);
-    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
-    terminal.draw(|frame| render(frame, &screen)).unwrap();
-    let text: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
-    assert!(!text.contains("Peer code or IPv6"));
-    assert!(text.contains("62600"));
+    let text = render_setup_text(&screen);
+    assert!(!text.contains("ALIAS OR 5 WORDS"));
+    assert!(text.contains("YOUR CODE"));
+}
+
+#[test]
+fn setup_highlights_mode_selection_and_reconnect_target() {
+    use crate::ui::home::{CP_BLACK, CP_CYAN, CP_YELLOW};
+
+    let mut screen = NightfallScreen::new();
+    screen.recent = vec!["abacus abdomen abdominal abide abiding".into()];
+    screen.handle_key(KeyCode::Down);
+    for listen in [false, true] {
+        if listen {
+            screen.handle_key(KeyCode::Tab);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|frame| render(frame, &screen)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let find = |text: &str| {
+            (0..buffer.area.height)
+                .find_map(|y| {
+                    let row: String = (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    row.find(text)
+                        .map(|byte| (row[..byte].chars().count() as u16, y))
+                })
+                .unwrap()
+        };
+        let mode = find(if listen { " LISTEN " } else { " CONNECT " });
+        assert_eq!(buffer[mode].bg, CP_YELLOW);
+        assert_eq!(buffer[mode].fg, CP_BLACK);
+        let peer = find("ABACUS ABDOMEN");
+        assert_eq!(buffer[peer].fg == CP_CYAN, !listen);
+    }
+}
+
+#[test]
+fn compact_setup_keeps_codes_and_actions_visible_in_both_modes() {
+    let mut screen = NightfallScreen::new();
+    screen.my_code = "ABDOMINAL ABDOMINAL ABDOMINAL ABDOMINAL ABDOMINAL".into();
+    screen.recent = vec![
+        "abdomen abdominal abide abiding ability".into(),
+        "abacus abdomen abdominal abide abiding".into(),
+        "abacus abdomen abdominal abide ability".into(),
+    ];
+    for (width, height) in [(78, 22), (80, 24), (120, 36)] {
+        for listen in [false, true] {
+            screen.mode = if listen { Mode::Listen } else { Mode::Connect };
+            screen.reset_status();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| render(frame, &screen)).unwrap();
+            let rows = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(width as usize)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>();
+            let text = rows.join("\n");
+            assert!(text.contains(if listen {
+                "ENTER  /  LISTEN"
+            } else {
+                "ENTER  /  CONNECT"
+            }));
+            assert!(text.contains(" TIP "));
+            assert!(text.contains(TIPS[screen.tip]), "{text}");
+            let main: String = rows
+                .iter()
+                .map(|row| row.chars().take(width as usize * 3 / 5).collect::<String>())
+                .collect();
+            if listen {
+                assert_eq!(main.matches("ABDOMINAL").count(), 5, "{width} x {height}");
+            }
+            assert!(
+                text.contains("ABIDING"),
+                "second peer clipped at {width} x {height}\n{text}"
+            );
+            assert_eq!(text.matches("ABILITY").count(), 2, "{text}");
+        }
+    }
+    screen.phase = Phase::Waiting;
+    screen.status = "Listening for a peer...".into();
+    let text = render_setup_text(&screen);
+    assert!(text.contains("Listening for a peer..."));
+    assert!(text.contains("Cancel"));
+    assert!(!text.contains("ENTER  /"));
+    assert!(!text.contains(" Mode "));
 }
 
 async fn next_event(events: &mpsc::Receiver<ChatEvent>) -> ChatEvent {
@@ -198,8 +510,82 @@ async fn ipv6_pair() -> (TcpStream, TcpStream, [u8; 32]) {
     (inbound, outbound, inbound_key)
 }
 
+#[tokio::test]
+async fn cached_ipv6_connects_directly_and_rejects_a_different_peer_code() {
+    use crate::identity::{handshake, keys::Identity};
+    use ed25519_dalek::SigningKey;
+
+    let alice = Identity {
+        identity: SigningKey::from_bytes(&[1; 32]),
+        code: SigningKey::from_bytes(&[101; 32]),
+    };
+    let bob = Identity {
+        identity: SigningKey::from_bytes(&[2; 32]),
+        code: SigningKey::from_bytes(&[102; 32]),
+    };
+    let code_public = bob.code_public();
+    let words = tokio::task::spawn_blocking(move || code::code_words(&code_public))
+        .await
+        .unwrap()
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for matches in [true, false] {
+            let mut expected = words.clone();
+            if !matches {
+                expected[0] = if expected[0] == "abacus" {
+                    "zoom"
+                } else {
+                    "abacus"
+                }
+                .into();
+            }
+            let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (inbound, outbound) = tokio::join!(
+                async {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let key = init_connection::perform_handshake(&mut stream, false)
+                        .await
+                        .unwrap();
+                    (stream, key)
+                },
+                connect_peer(
+                    ConnectionRequest::ConnectSaved {
+                        ipv6: Ipv6Addr::LOCALHOST,
+                        words: expected.clone(),
+                    },
+                    port,
+                )
+            );
+            let (mut inbound, inbound_key) = inbound;
+            let (mut outbound, outbound_key) = outbound.unwrap();
+            assert_eq!(inbound_key, outbound_key);
+            let (result, remote) = tokio::join!(
+                connection::identify_peer(&mut outbound, &alice, None, Some(&expected)),
+                handshake::exchange(&mut inbound, &bob)
+            );
+            assert!(remote.is_ok());
+            if matches {
+                let (peer, actual) = result.unwrap();
+                assert_eq!(peer.identity_public, bob.identity_public());
+                assert_eq!(actual, words);
+            } else {
+                assert_eq!(
+                    result.err().unwrap(),
+                    "Saved address belongs to a different peer"
+                );
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 fn encrypted_frame(key: &[u8; 32], message: &[u8]) -> Vec<u8> {
-    let (ciphertext, nonce) = crate::encryption::crypto::encrypt_message(key, message).unwrap();
+    let mut encoded = vec![1, 1];
+    encoded.extend_from_slice(message);
+    let (ciphertext, nonce) = crate::encryption::crypto::encrypt_message(key, &encoded).unwrap();
     let mut frame = Vec::new();
     frame.extend_from_slice(&(ciphertext.len() as u32).to_be_bytes());
     frame.extend_from_slice(&nonce);
@@ -227,13 +613,22 @@ async fn helpers_support_bidirectional_chat_and_fragmented_messages() {
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == "first"));
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == "second"));
         outgoing.send("reply".into()).await.unwrap();
-        let length = reader.read_u32().await.unwrap() as usize;
-        let mut nonce = [0u8; 12];
-        let mut ciphertext = vec![0u8; length];
-        reader.read_exact(&mut nonce).await.unwrap();
-        reader.read_exact(&mut ciphertext).await.unwrap();
-        let reply = crate::encryption::crypto::decrypt_message(&key, &ciphertext, nonce).unwrap();
-        assert_eq!(reply, b"reply");
+        let reply = loop {
+            let length = reader.read_u32().await.unwrap() as usize;
+            let mut nonce = [0u8; 12];
+            let mut ciphertext = vec![0u8; length];
+            reader.read_exact(&mut nonce).await.unwrap();
+            reader.read_exact(&mut ciphertext).await.unwrap();
+            let plaintext = crate::encryption::crypto::decrypt_message(&key, &ciphertext, nonce).unwrap();
+            let message = crate::connectivity::hybrid_connection::protocol::Message::decode(&plaintext).unwrap();
+            if let crate::connectivity::hybrid_connection::protocol::Message::Chat(_) = message {
+                break message;
+            }
+        };
+        assert_eq!(
+            reply,
+            crate::connectivity::hybrid_connection::protocol::Message::Chat("reply".into())
+        );
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Sent(message) if message == "reply"));
         writer.write_all(&third_frame[5..]).await.unwrap();
         assert!(matches!(next_event(&events_rx).await, ChatEvent::Received(message) if message == third_message));
@@ -257,7 +652,9 @@ async fn rejects_oversized_peer_messages() {
             ChatEvent::Connected(_)
         ));
         outbound
-            .write_u32((MAX_MESSAGE_BYTES + 16) as u32)
+            .write_u32(
+                (crate::connectivity::hybrid_connection::protocol::MAX_ENCODED_MESSAGE + 17) as u32,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -451,4 +848,51 @@ fn close_discards_stale_events_and_bounds_history() {
     screen.poll();
     assert!(screen.phase == Phase::Setup);
     assert!(screen.history.is_empty());
+}
+
+#[test]
+fn chat_footer_tracks_active_connection_and_hides_it_when_closed() {
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    for (transport, expected) in [
+        ("Yggdrasil", "[IPv6]"),
+        ("Direct IPv4", "[IPv4]"),
+        ("Direct IPv4 (fallback unavailable)", "[IPv4]"),
+        ("Yggdrasil; retrying IPv4 1/3", "[IPv6]"),
+    ] {
+        screen
+            .events_tx
+            .send(ChatEvent::TransportChanged(transport.into()))
+            .unwrap();
+        screen.poll();
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|frame| render(frame, &screen)).unwrap();
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(120)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let footer = rows
+            .iter()
+            .find(|row| row.contains("[ Enter ] Send"))
+            .unwrap();
+        assert!(footer.contains(expected), "{transport}");
+    }
+    screen.events_tx.send(ChatEvent::Closed(Ok(()))).unwrap();
+    screen.poll();
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|frame| render(frame, &screen)).unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(!text.contains("[IPv4]") && !text.contains("[IPv6]"));
 }

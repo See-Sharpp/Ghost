@@ -15,6 +15,9 @@ use crate::utils::five_words::Store;
 
 const IDENTITY_SECRET: &str = "identity_secret";
 const CODE_SECRET: &str = "code_secret";
+const STORE_QUALIFIER: &str = "com";
+const STORE_ORGANIZATION: &str = "ghost";
+const STORE_APPLICATION: &str = "ghost-tui";
 
 pub struct Identity {
     pub identity: SigningKey,
@@ -33,7 +36,7 @@ impl Identity {
 
 /// The same small JSON file Ghost already uses (store.json in the app's data folder).
 pub fn open_store() -> Result<Store> {
-    Store::open("com", "ghost", "ghost-tui")
+    Store::open(STORE_QUALIFIER, STORE_ORGANIZATION, STORE_APPLICATION)
 }
 
 /// Loads this computer's identity, creating both keys the very first time.
@@ -59,8 +62,7 @@ pub fn current() -> Result<Arc<Identity>> {
 
 fn load_or_create_key(store: &mut Store, name: &str) -> Result<SigningKey> {
     if let Some(text) = store.get_as::<String>(name) {
-        let secret =
-            from_hex_32(&text).ok_or_else(|| anyhow!("saved key '{name}' is damaged"))?;
+        let secret = from_hex_32(&text).ok_or_else(|| anyhow!("saved key '{name}' is damaged"))?;
         return Ok(SigningKey::from_bytes(&secret));
     }
 
