@@ -7,15 +7,114 @@ use tokio::{
 };
 
 #[test]
-fn code_input_takes_only_letters_and_spaces_in_capitals() {
+fn peer_input_accepts_alias_characters_and_keeps_capital_display() {
     let mut input = String::new();
     for character in "ab c1-é".chars() {
         edit_code_input(&mut input, KeyCode::Char(character));
     }
-    assert_eq!(input, "AB C");
+    assert_eq!(input, "AB C1-");
     assert!(edit_code_input(&mut input, KeyCode::Backspace));
-    assert_eq!(input, "AB ");
+    assert_eq!(input, "AB C1");
     assert!(!edit_code_input(&mut input, KeyCode::Enter));
+}
+
+#[test]
+fn alias_resolves_case_insensitively_to_the_saved_five_word_code() {
+    let fixture = crate::peers::store_peers::tests::Fixture::new();
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    fixture.add(words.clone(), Some("Alice-1".into())).unwrap();
+    let mut screen = NightfallScreen::new();
+    for character in "aLiCe-1".chars() {
+        screen.handle_key(KeyCode::Char(character));
+    }
+    let request = screen.handle_key_with_lookup(KeyCode::Enter, |alias| fixture.load(alias));
+    assert_eq!(request, Some(ConnectionRequest::ConnectCode(words)));
+    assert!(!screen.invalid);
+
+    let alias = "ABIDING ABIDE ABDOMINAL ABDOMEN ABACUS";
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    fixture.modify(words.clone(), alias.into()).unwrap();
+    screen.peer_input = alias.into();
+    assert_eq!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |alias| fixture.load(alias)),
+        Some(ConnectionRequest::ConnectCode(words))
+    );
+}
+
+#[test]
+fn unknown_alias_and_lookup_failures_do_not_start_a_connection() {
+    let mut screen = NightfallScreen::new();
+    screen.peer_input = "MISSING".into();
+    assert_eq!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |_| Ok(None)),
+        None
+    );
+    assert!(screen.invalid);
+    screen.handle_key_with_lookup(KeyCode::Enter, |_| Err(anyhow::anyhow!("bad JSON")));
+    assert!(screen.status.contains("bad JSON"));
+
+    screen.peer_input = "ABACUS ABDOMEN ABDOMINAL ABIDE ABIDING".into();
+    assert!(matches!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |_| Err(anyhow::anyhow!("bad JSON"))),
+        Some(ConnectionRequest::ConnectCode(_))
+    ));
+}
+
+#[test]
+fn only_successful_identified_connections_are_saved_and_existing_aliases_survive() {
+    let fixture = crate::peers::store_peers::tests::Fixture::new();
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::PeerIdentified(words.join(" ")))
+        .unwrap();
+    assert!(!screen.poll_with_store(|words, alias| fixture.add(words, alias)));
+    assert!(fixture.list().unwrap().is_empty());
+    screen
+        .events_tx
+        .send(ChatEvent::Closed(Err("failed".into())))
+        .unwrap();
+    screen.poll_with_store(|words, alias| fixture.add(words, alias));
+    assert!(fixture.list().unwrap().is_empty());
+
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    assert!(screen.poll_with_store(|words, alias| {
+        assert!(alias.is_none());
+        fixture.add(words, alias)
+    }));
+    assert_eq!(fixture.list().unwrap()[0].words, words);
+    assert!(fixture.list().unwrap()[0].alias.is_none());
+    fixture.modify(words.clone(), "Friend".into()).unwrap();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    screen.poll_with_store(|words, alias| fixture.add(words, alias));
+    let saved = fixture.list().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].alias.as_deref(), Some("friend"));
+}
+
+#[test]
+fn storage_failure_is_visible_without_closing_the_chat() {
+    let mut screen = NightfallScreen::new();
+    screen
+        .events_tx
+        .send(ChatEvent::PeerIdentified(
+            "abacus abdomen abdominal abide abiding".into(),
+        ))
+        .unwrap();
+    screen
+        .events_tx
+        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .unwrap();
+    screen.poll_with_store(|_, _| Err(anyhow::anyhow!("disk full")));
+    assert!(screen.phase == Phase::Chat);
+    assert!(render_setup_text(&screen).contains("Peer not saved: disk full"));
 }
 
 #[test]
@@ -79,7 +178,7 @@ fn connects_with_a_typed_five_word_code() {
         screen.peer_input,
         "  ABACUS ABDOMEN ABDOMINAL ABIDE ABIDING"
     );
-    let request = screen.handle_key(KeyCode::Enter);
+    let request = screen.handle_key_with_lookup(KeyCode::Enter, |_| Ok(None));
     assert!(matches!(request, Some(ConnectionRequest::ConnectCode(words)) if words.len() == 5));
     assert!(!screen.invalid);
 }
@@ -91,7 +190,10 @@ fn rejects_anything_but_five_listed_words() {
         for character in input.chars() {
             screen.handle_key(KeyCode::Char(character));
         }
-        assert_eq!(screen.handle_key(KeyCode::Enter), None);
+        assert_eq!(
+            screen.handle_key_with_lookup(KeyCode::Enter, |_| Ok(None)),
+            None
+        );
         assert!(screen.invalid, "accepted {input:?}");
     }
 }
@@ -170,7 +272,7 @@ fn setup_shows_recent_peers_tip_and_own_code() {
     assert!(!text.contains("MAKE A CONNECTION"));
     assert!(!text.contains(CONNECT_HINT));
     screen.handle_key(KeyCode::Enter);
-    assert!(render_setup_text(&screen).contains("Enter exactly 5 words"));
+    assert!(render_setup_text(&screen).contains(CONNECT_HINT));
     screen.recent = vec!["one two three four five".into()];
     assert!(render_setup_text(&screen).contains("ONE TWO THREE FOUR FIVE"));
 
@@ -212,7 +314,7 @@ fn renders_prompt_and_survives_small_terminals() {
             };
             let connection = position(" CONNECTION ");
             let recent = position(" RECENT PEERS ");
-            let field = position("5-WORD CODE");
+            let field = position("ALIAS OR 5 WORDS");
             assert_eq!(connection.1, recent.1, "panels must share a top edge");
             assert!(field.0 < recent.0, "peer list belongs beside the input");
             assert!(position(" TIP ").1 > field.1);
@@ -244,7 +346,7 @@ fn listen_does_not_require_a_peer_code() {
     );
     assert!(!screen.invalid);
     let text = render_setup_text(&screen);
-    assert!(!text.contains("5-WORD CODE"));
+    assert!(!text.contains("ALIAS OR 5 WORDS"));
     assert!(text.contains("YOUR CODE"));
 }
 

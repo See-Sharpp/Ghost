@@ -9,6 +9,11 @@ use std::{
 use crossterm::event::KeyCode;
 use tokio::{runtime::Runtime, task::JoinHandle};
 
+use crate::{
+    identity::code,
+    peers::store_peers::{self, StoredPeer},
+};
+
 #[cfg(test)]
 use crate::connectivity::hybrid_connection::init_connection;
 
@@ -29,7 +34,7 @@ pub const MAX_HISTORY: usize = 100;
 const OUTGOING_QUEUE_CAPACITY: usize = 32;
 const PEER_INPUT_LIMIT: usize = 128;
 const HISTORY_SCROLL_STEP: u16 = 5;
-const CONNECT_HINT: &str = "Type their 5-word code";
+const CONNECT_HINT: &str = "Enter an alias or 5-word code";
 const SHOWN_RECENT: usize = 3;
 const TIPS: [&str; 5] = [
     "Share your code, not your IP.",
@@ -95,6 +100,7 @@ pub struct NightfallScreen {
     code_lookup: Option<JoinHandle<()>>,
     redraw: bool,
     peer_code: Option<String>,
+    store_error: Option<String>,
     transport: String,
 }
 impl NightfallScreen {
@@ -121,6 +127,7 @@ impl NightfallScreen {
             code_lookup: None,
             redraw: false,
             peer_code: None,
+            store_error: None,
             transport: "Yggdrasil".into(),
         }
     }
@@ -151,6 +158,7 @@ impl NightfallScreen {
             }
         };
         self.peer_code = None;
+        self.store_error = None;
         self.transport = "Yggdrasil".into();
         self.phase = Phase::Waiting;
         self.invalid = false;
@@ -169,6 +177,16 @@ impl NightfallScreen {
     }
 
     pub fn poll(&mut self) {
+        if self.poll_with_store(store_peers::add_peer) {
+            recent::save(&self.recent);
+        }
+    }
+
+    fn poll_with_store(
+        &mut self,
+        mut save_peer: impl FnMut(Vec<String>, Option<String>) -> anyhow::Result<()>,
+    ) -> bool {
+        let mut recent_changed = false;
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
                 ChatEvent::TransportChanged(transport) => {
@@ -183,8 +201,6 @@ impl NightfallScreen {
                     self.redraw = true;
                 }
                 ChatEvent::PeerIdentified(code) => {
-                    recent::push_front(&mut self.recent, &code);
-                    recent::save(&self.recent);
                     self.peer_code = Some(code);
                 }
                 ChatEvent::Connected(peer) => {
@@ -193,6 +209,18 @@ impl NightfallScreen {
                         Some(code) => format!("Connected to {code}"),
                         None => format!("Connected to {peer}"),
                     };
+                    if let Some(code) = &self.peer_code {
+                        match code::parse_code(code) {
+                            Some(words) => {
+                                self.store_error = save_peer(words, None)
+                                    .err()
+                                    .map(|error| format!("Peer not saved: {error:#}"));
+                                recent::push_front(&mut self.recent, code);
+                                recent_changed = true;
+                            }
+                            None => self.store_error = Some("Peer code is invalid".into()),
+                        }
+                    }
                     self.redraw = true;
                 }
                 ChatEvent::Received(message) => self.push_message(false, message),
@@ -209,6 +237,7 @@ impl NightfallScreen {
                 }
             }
         }
+        recent_changed
     }
 
     pub fn take_redraw(&mut self) -> bool {
@@ -224,6 +253,7 @@ impl NightfallScreen {
         self.input_cursor = 0;
         self.history.clear();
         self.peer_code = None;
+        self.store_error = None;
         self.reset_status();
     }
 
@@ -244,6 +274,14 @@ impl NightfallScreen {
     }
 
     pub fn handle_key(&mut self, key: KeyCode) -> Option<ConnectionRequest> {
+        self.handle_key_with_lookup(key, store_peers::load_peer)
+    }
+
+    fn handle_key_with_lookup(
+        &mut self,
+        key: KeyCode,
+        lookup: impl FnOnce(String) -> anyhow::Result<Option<StoredPeer>>,
+    ) -> Option<ConnectionRequest> {
         if matches!(self.phase, Phase::Chat | Phase::Closed) {
             match key {
                 KeyCode::PageUp => {
@@ -307,12 +345,36 @@ impl NightfallScreen {
                 self.reset_status();
             }
             KeyCode::Enter => {
-                if let Some(words) = crate::identity::code::parse_code(&self.peer_input) {
-                    self.status = format!("Code selected: {}", words.join(" "));
+                let input = self.peer_input.trim();
+                if input.is_empty() {
+                    self.status = CONNECT_HINT.into();
+                    self.invalid = true;
+                    return None;
+                }
+                let typed_code = code::parse_code(input);
+                let words = match lookup(input.to_lowercase()) {
+                    Ok(Some(peer)) => match code::parse_code(&peer.words.join(" ")) {
+                        Some(words) => Some(words),
+                        None => {
+                            self.status = "Saved peer code is invalid".into();
+                            self.invalid = true;
+                            return None;
+                        }
+                    },
+                    Ok(None) => typed_code,
+                    Err(error) if typed_code.is_none() => {
+                        self.status = format!("Could not load peers: {error:#}");
+                        self.invalid = true;
+                        return None;
+                    }
+                    Err(_) => typed_code,
+                };
+                if let Some(words) = words {
+                    self.status = format!("Code selected: {}", words.join(" ").to_uppercase());
                     self.invalid = false;
                     return Some(ConnectionRequest::ConnectCode(words));
                 }
-                self.status = "Enter exactly 5 words from the word list".to_string();
+                self.status = "Alias not found; enter 5 words".to_string();
                 self.invalid = true;
             }
             _ => {}
@@ -351,11 +413,11 @@ impl Drop for NightfallScreen {
     }
 }
 
-/// Peer codes are 5 words: letters and spaces only, shown in capitals.
 fn edit_code_input(input: &mut String, key: KeyCode) -> bool {
     match key {
         KeyCode::Char(character)
-            if (character.is_ascii_alphabetic() || character == ' ')
+            if character.is_ascii()
+                && !character.is_ascii_control()
                 && input.len() < PEER_INPUT_LIMIT =>
         {
             input.push(character.to_ascii_uppercase());

@@ -1,17 +1,37 @@
 use super::*;
 
-struct Fixture {
+pub(crate) struct Fixture {
     directory: PathBuf,
     path: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let directory =
             std::env::temp_dir().join(format!("ghost-peer-tests-{:016x}", rand::random::<u64>()));
         fs::create_dir(&directory).unwrap();
         let path = directory.join("peers.json");
         Self { directory, path }
+    }
+
+    pub(crate) fn add(&self, words: Vec<String>, alias: Option<String>) -> Result<()> {
+        StoredPeer::store_peer_at(&self.path, StoredPeer::new(words, alias))
+    }
+
+    pub(crate) fn modify(&self, words: Vec<String>, alias: String) -> Result<String> {
+        StoredPeer::replace_peer_at(&self.path, StoredPeer::new(words, Some(alias)))
+    }
+
+    pub(crate) fn list(&self) -> Result<Vec<StoredPeer>> {
+        StoredPeer::get_peers(&self.path)
+    }
+
+    pub(crate) fn load(&self, alias: String) -> Result<Option<StoredPeer>> {
+        let alias = alias.to_lowercase();
+        Ok(self
+            .list()?
+            .into_iter()
+            .find(|peer| peer.alias.as_deref() == Some(alias.as_str())))
     }
 
     fn seed(&self, count: usize) {
@@ -54,7 +74,7 @@ fn creates_missing_file_and_preserves_existing_peers_and_optional_aliases() {
         serde_json::json!([
             {
                 "words": ["peer-0", "two", "three", "four", "five"],
-                "alias": "Alice"
+                "alias": "alice"
             },
             {
                 "words": ["peer-1", "two", "three", "four", "five"],
@@ -73,6 +93,55 @@ fn duplicate_words_do_not_add_a_record_or_replace_the_original_alias() {
 
     StoredPeer::store_peer_at(&fixture.path, peer(0, Some("Another name"))).unwrap();
 
+    assert_eq!(fs::read(&fixture.path).unwrap(), before);
+}
+
+#[test]
+fn aliases_cannot_be_reused_by_another_peer_on_add_or_rename() {
+    let fixture = Fixture::new();
+    StoredPeer::store_peer_at(&fixture.path, peer(0, Some("Alice"))).unwrap();
+    StoredPeer::store_peer_at(&fixture.path, peer(1, Some("Bob"))).unwrap();
+    StoredPeer::store_peer_at(&fixture.path, peer(2, None)).unwrap();
+    StoredPeer::store_peer_at(&fixture.path, peer(3, None)).unwrap();
+    let before = fs::read(&fixture.path).unwrap();
+
+    let error = StoredPeer::store_peer_at(&fixture.path, peer(4, Some("Alice"))).unwrap_err();
+    assert!(error.to_string().contains("already in use"));
+    for (id, alias) in [(1, "ALICE"), (2, "aLiCe")] {
+        let error = StoredPeer::replace_peer_at(&fixture.path, peer(id, Some(alias))).unwrap_err();
+        assert!(error.to_string().contains("already in use"));
+    }
+    assert_eq!(fs::read(&fixture.path).unwrap(), before);
+}
+
+#[test]
+fn alias_changes_persist_allow_the_same_owner_and_release_the_old_name() {
+    let fixture = Fixture::new();
+    StoredPeer::store_peer_at(&fixture.path, peer(0, None)).unwrap();
+    StoredPeer::store_peer_at(&fixture.path, peer(1, None)).unwrap();
+
+    for alias in ["Alice", "Alice", "Alicia"] {
+        StoredPeer::replace_peer_at(&fixture.path, peer(0, Some(alias))).unwrap();
+        let peers = StoredPeer::get_peers(&fixture.path).unwrap();
+        assert_eq!(peers[0].words, peer(0, None).words);
+        assert_eq!(peers[0].alias, Some(alias.to_lowercase()));
+    }
+    StoredPeer::store_peer_at(&fixture.path, peer(2, Some("Alice"))).unwrap();
+    let peers = StoredPeer::get_peers(&fixture.path).unwrap();
+    assert_eq!(peers.len(), 3);
+    assert!(peers[1].alias.is_none());
+    assert_eq!(peers[2].words, peer(2, None).words);
+    assert_eq!(peers[2].alias.as_deref(), Some("alice"));
+}
+
+#[test]
+fn renaming_a_missing_peer_returns_an_error_without_changing_storage() {
+    let fixture = Fixture::new();
+    StoredPeer::store_peer_at(&fixture.path, peer(0, Some("Alice"))).unwrap();
+    let before = fs::read(&fixture.path).unwrap();
+
+    let error = StoredPeer::replace_peer_at(&fixture.path, peer(1, Some("Bob"))).unwrap_err();
+    assert!(error.to_string().contains("Peer not found"));
     assert_eq!(fs::read(&fixture.path).unwrap(), before);
 }
 
@@ -102,7 +171,7 @@ fn adding_a_new_peer_at_capacity_removes_only_the_oldest() {
     for (saved, id) in peers.iter().zip(1..=100) {
         assert_eq!(saved.words, peer(id, None).words);
     }
-    assert_eq!(peers.last().unwrap().alias.as_deref(), Some("Newest"));
+    assert_eq!(peers.last().unwrap().alias.as_deref(), Some("newest"));
 }
 
 #[test]
@@ -129,4 +198,39 @@ fn malformed_existing_json_returns_an_error_without_overwriting_data() {
         assert!(StoredPeer::store_peer_at(&fixture.path, peer(0, None)).is_err());
         assert_eq!(fs::read_to_string(&fixture.path).unwrap(), contents);
     }
+}
+
+#[test]
+fn saves_lowercase_and_reconnects_without_losing_the_alias() {
+    let fixture = Fixture::new();
+    let words = vec!["ABACUS", "ABDOMEN", "ABDOMINAL", "ABIDE", "ABIDING"]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    fixture.add(words.clone(), Some("MiXeD".into())).unwrap();
+    fixture.add(words, None).unwrap();
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.path).unwrap()).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    assert_eq!(saved[0]["alias"], "mixed");
+    assert_eq!(
+        saved[0]["words"],
+        serde_json::json!(["abacus", "abdomen", "abdominal", "abide", "abiding"])
+    );
+    assert!(fixture.load("MIXED".into()).unwrap().is_some());
+}
+
+#[test]
+fn existing_mixed_case_records_are_normalized_on_read_and_next_write() {
+    let fixture = Fixture::new();
+    fs::write(
+        &fixture.path,
+        r#"[{"words":["ABACUS","ABDOMEN","ABDOMINAL","ABIDE","ABIDING"],"alias":"Alice"}]"#,
+    )
+    .unwrap();
+    assert!(fixture.load("ALICE".into()).unwrap().is_some());
+    fixture.add(peer(1, None).words, None).unwrap();
+    let saved = fs::read_to_string(&fixture.path).unwrap();
+    assert_eq!(saved, saved.to_lowercase());
 }

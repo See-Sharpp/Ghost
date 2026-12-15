@@ -47,6 +47,7 @@ const HEX_DIGITS: &[u8] = b"0123456789ABCDEF";
 const TOP_TAG: &str = " GHOST NETWORK ";
 const AWAITING_INPUT: &str = "awaiting input";
 pub const NIGHTFALL_MENU_LABEL: &str = "NIGHTFALL";
+pub const PAST_CONNECTIONS_MENU_LABEL: &str = "PAST CONNECTIONS";
 pub const EXIT_MENU_LABEL: &str = "EXIT NODE";
 const MENU_ITEMS: [MenuItem; 4] = [
     MenuItem {
@@ -56,7 +57,7 @@ const MENU_ITEMS: [MenuItem; 4] = [
     },
     MenuItem {
         id: "02",
-        name: "PAST CONNECTIONS",
+        name: PAST_CONNECTIONS_MENU_LABEL,
         description: "revisit earlier links",
     },
     MenuItem {

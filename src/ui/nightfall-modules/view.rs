@@ -195,19 +195,6 @@ fn render_connection_panel(frame: &mut Frame, area: Rect, screen: &NightfallScre
     );
     if screen.mode == Mode::Connect {
         render_peer_code(frame, rows[2], screen);
-        let count = screen.peer_input.split_whitespace().count();
-        let mut progress = Vec::new();
-        for index in 0..5 {
-            progress.push(Span::styled(
-                "━━ ",
-                Style::default().fg(if index < count { CP_CYAN } else { CP_CYAN_DIM }),
-            ));
-        }
-        progress.push(Span::styled(
-            format!(" {count}/5"),
-            Style::default().fg(if count > 5 { CP_RED } else { MUTED }),
-        ));
-        frame.render_widget(Paragraph::new(Line::from(progress)), rows[3]);
     } else {
         let block = Block::default()
             .title(" YOUR CODE ")
@@ -271,7 +258,7 @@ fn render_peer_code(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
         render_input(
             frame,
             area,
-            " 5-WORD CODE ",
+            " ALIAS OR 5 WORDS ",
             &screen.peer_input,
             screen.peer_input.len(),
             screen.invalid,
@@ -282,7 +269,7 @@ fn render_peer_code(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
                 .style(Style::default().fg(MUTED))
                 .block(
                     Block::default()
-                        .title(" 5-WORD CODE ")
+                        .title(" ALIAS OR 5 WORDS ")
                         .borders(Borders::ALL)
                         .border_style(Style::default().fg(CP_CYAN_DIM)),
                 ),
@@ -512,7 +499,13 @@ fn render_chat_header(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
             columns[2],
         );
         frame.render_widget(
-            Paragraph::new(screen.transport.as_str()).style(Style::default().fg(CP_RED_DIM)),
+            Paragraph::new(screen.store_error.as_deref().unwrap_or(&screen.transport)).style(
+                Style::default().fg(if screen.store_error.is_some() {
+                    CP_RED
+                } else {
+                    CP_RED_DIM
+                }),
+            ),
             Rect::new(area.x, area.y + 1, area.width, 1),
         );
     } else {
@@ -520,13 +513,19 @@ fn render_chat_header(frame: &mut Frame, area: Rect, screen: &NightfallScreen) {
             Paragraph::new("NIGHTFALL").style(title_style),
             Rect::new(area.x, area.y, area.width, 1),
         );
-        let status = format!(
-            "{}  {}",
-            session.trim_start_matches("SESSION: "),
-            peer.trim_start_matches("PEER: ")
-        );
+        let status = screen.store_error.clone().unwrap_or_else(|| {
+            format!(
+                "{}  {}",
+                session.trim_start_matches("SESSION: "),
+                peer.trim_start_matches("PEER: ")
+            )
+        });
         frame.render_widget(
-            Paragraph::new(status).style(status_style),
+            Paragraph::new(status).style(if screen.store_error.is_some() {
+                Style::default().fg(CP_RED)
+            } else {
+                status_style
+            }),
             Rect::new(area.x, area.y + 1, area.width, 1),
         );
     }

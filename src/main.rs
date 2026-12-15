@@ -84,7 +84,9 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
     let mut last_blink = Instant::now();
     let mut home_screen = ui::home::HomeScreen::new();
     let mut nightfall_screen = ui::nightfall::NightfallScreen::new();
+    let mut past_connections_screen = ui::past_connections::PastConnectionsScreen::new();
     let mut on_nightfall_page = false;
+    let mut on_past_connections_page = false;
 
     let mut glitch_frame: u8 = 0;
     let mut last_glitch = Instant::now();
@@ -136,6 +138,8 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
         terminal.draw(|frame| {
             if on_nightfall_page {
                 ui::nightfall::render(frame, &nightfall_screen);
+            } else if on_past_connections_page {
+                ui::past_connections::render(frame, &mut past_connections_screen);
             } else if on_main_page {
                 ui::home::draw_home(
                     frame,
@@ -183,6 +187,13 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                     }
                     continue;
                 }
+                if on_past_connections_page {
+                    if past_connections_screen.handle_key(key_event.code) {
+                        on_past_connections_page = false;
+                        terminal.clear()?;
+                    }
+                    continue;
+                }
                 if key_event.code == crossterm::event::KeyCode::Char('q') {
                     break Ok(());
                 }
@@ -205,6 +216,11 @@ fn app(terminal: &mut DefaultTerminal, runtime: &tokio::runtime::Runtime) -> std
                             {
                                 nightfall_screen.open(runtime);
                                 on_nightfall_page = true;
+                            } else if home_screen.selected_label()
+                                == ui::home::PAST_CONNECTIONS_MENU_LABEL
+                            {
+                                past_connections_screen.open();
+                                on_past_connections_page = true;
                             } else {
                                 home_screen.activate_current();
                             }
