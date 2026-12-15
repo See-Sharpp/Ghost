@@ -23,24 +23,29 @@ pub(super) async fn connect_peer(
         ConnectionRequest::Listen => init_connection::handle_inbound_connection(port)
             .await
             .map_err(|error| error.to_string()),
-        ConnectionRequest::Connect(ipv6) => {
-            let target = init_connection::build_yggdrasil_address(&ipv6, port)
-                .map_err(|error| error.to_string())?;
-            match tokio::time::timeout(
-                CONNECTION_TIMEOUT,
-                init_connection::handle_outbound_connection(&target),
-            )
-            .await
-            {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(_) => Err("Connection timed out".into()),
-            }
+        ConnectionRequest::Connect(ipv6) => connect_by_ipv6(&ipv6, port).await,
+        ConnectionRequest::ConnectSaved { ipv6, .. } => {
+            connect_by_ipv6(&ipv6.to_string(), port).await
         }
         ConnectionRequest::ConnectCode(words) => connect_by_code(words, port)
             .await
             .map(|(stream, _identity)| stream),
     }?;
     secure_channel(stream, is_initiator).await
+}
+
+async fn connect_by_ipv6(ipv6: &str, port: u16) -> Result<TcpStream, String> {
+    let target =
+        init_connection::build_yggdrasil_address(ipv6, port).map_err(|error| error.to_string())?;
+    match tokio::time::timeout(
+        CONNECTION_TIMEOUT,
+        init_connection::handle_outbound_connection(&target),
+    )
+    .await
+    {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err("Connection timed out".into()),
+    }
 }
 
 /// Agree on a fresh secret key for encrypting this chat (X25519 key exchange, see init_connection).
@@ -92,6 +97,10 @@ pub(super) async fn run_session(
     events: &mpsc::Sender<ChatEvent>,
 ) -> Result<(), String> {
     let initiator = !matches!(&request, ConnectionRequest::Listen);
+    let expected_words = match &request {
+        ConnectionRequest::ConnectSaved { words, .. } => Some(words.clone()),
+        _ => None,
+    };
     let (mut stream, symmetric_key, expected_identity) = match request {
         ConnectionRequest::ConnectCode(words) => {
             let (stream, identity) = connect_by_code(words, port).await?;
@@ -105,12 +114,37 @@ pub(super) async fn run_session(
     };
 
     let me = keys::current().map_err(|error| error.to_string())?;
-    let peer = tokio::time::timeout(
-        IDENTITY_HANDSHAKE_TIMEOUT,
-        handshake::exchange(&mut stream, &me),
+    let (peer, peer_words) = identify_peer(
+        &mut stream,
+        &me,
+        expected_identity,
+        expected_words.as_deref(),
+    )
+    .await?;
+    let _ = events.send(ChatEvent::PeerIdentified(peer_words.join(" ")));
+
+    session::run(
+        stream,
+        symmetric_key,
+        me,
+        peer.identity_public,
+        initiator,
+        messages,
+        events,
     )
     .await
-    .map_err(|_| "The other side didn't answer the Ghost handshake".to_string())??;
+    .map_err(|error| error.to_string())
+}
+
+pub(super) async fn identify_peer(
+    stream: &mut TcpStream,
+    me: &keys::Identity,
+    expected_identity: Option<[u8; 32]>,
+    expected_words: Option<&[String]>,
+) -> Result<(handshake::Peer, Vec<String>), String> {
+    let peer = tokio::time::timeout(IDENTITY_HANDSHAKE_TIMEOUT, handshake::exchange(stream, me))
+        .await
+        .map_err(|_| "The other side didn't answer the Ghost handshake".to_string())??;
 
     // If we looked up a code, whoever answered must be that code's owner.
     if let Some(expected) = expected_identity {
@@ -125,17 +159,10 @@ pub(super) async fn run_session(
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-    let _ = events.send(ChatEvent::PeerIdentified(peer_words.join(" ")));
-
-    session::run(
-        stream,
-        symmetric_key,
-        me,
-        peer.identity_public,
-        initiator,
-        messages,
-        events,
-    )
-    .await
-    .map_err(|error| error.to_string())
+    if let Some(expected) = expected_words {
+        if peer_words != expected {
+            return Err("Saved address belongs to a different peer".into());
+        }
+    }
+    Ok((peer, peer_words))
 }

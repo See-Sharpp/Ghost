@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    net::{Ipv6Addr, SocketAddrV6},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
@@ -56,6 +57,11 @@ pub enum ConnectionRequest {
     Listen,
     /// Connect straight to an IPv6 address.
     Connect(String),
+    /// Reconnect to a saved address and verify its owner's code.
+    ConnectSaved {
+        ipv6: Ipv6Addr,
+        words: Vec<String>,
+    },
     /// Look up a 5-word code on the DHT, then connect to its owner.
     ConnectCode(Vec<String>),
 }
@@ -153,6 +159,9 @@ impl NightfallScreen {
         self.status = match &request {
             ConnectionRequest::Listen => "Listening for a peer...".to_string(),
             ConnectionRequest::Connect(ipv6) => format!("Connecting to [{ipv6}]:{CHAT_PORT}..."),
+            ConnectionRequest::ConnectSaved { words, .. } => {
+                format!("Connecting to {}...", words.join(" ").to_uppercase())
+            }
             ConnectionRequest::ConnectCode(words) => {
                 format!("Looking up {} on the DHT...", words.join(" "))
             }
@@ -184,7 +193,7 @@ impl NightfallScreen {
 
     fn poll_with_store(
         &mut self,
-        mut save_peer: impl FnMut(Vec<String>, Option<String>) -> anyhow::Result<()>,
+        mut save_peer: impl FnMut(Vec<String>, Option<String>, Ipv6Addr) -> anyhow::Result<()>,
     ) -> bool {
         let mut recent_changed = false;
         while let Ok(event) = self.events_rx.try_recv() {
@@ -212,7 +221,10 @@ impl NightfallScreen {
                     if let Some(code) = &self.peer_code {
                         match code::parse_code(code) {
                             Some(words) => {
-                                self.store_error = save_peer(words, None)
+                                self.store_error = peer
+                                    .parse::<SocketAddrV6>()
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|address| save_peer(words, None, *address.ip()))
                                     .err()
                                     .map(|error| format!("Peer not saved: {error:#}"));
                                 recent::push_front(&mut self.recent, code);
@@ -274,7 +286,15 @@ impl NightfallScreen {
     }
 
     pub fn handle_key(&mut self, key: KeyCode) -> Option<ConnectionRequest> {
-        self.handle_key_with_lookup(key, store_peers::load_peer)
+        self.handle_key_with_lookup(key, |input| {
+            if let Some(peer) = store_peers::load_peer(input.clone())? {
+                return Ok(Some(peer));
+            }
+            match code::parse_code(&input) {
+                Some(words) => store_peers::load_peer_by_words(&words),
+                None => Ok(None),
+            }
+        })
     }
 
     fn handle_key_with_lookup(
@@ -354,7 +374,15 @@ impl NightfallScreen {
                 let typed_code = code::parse_code(input);
                 let words = match lookup(input.to_lowercase()) {
                     Ok(Some(peer)) => match code::parse_code(&peer.words.join(" ")) {
-                        Some(words) => Some(words),
+                        Some(words) => {
+                            if let Some(ipv6) = peer.ipv6 {
+                                self.status =
+                                    format!("Code selected: {}", words.join(" ").to_uppercase());
+                                self.invalid = false;
+                                return Some(ConnectionRequest::ConnectSaved { ipv6, words });
+                            }
+                            Some(words)
+                        }
                         None => {
                             self.status = "Saved peer code is invalid".into();
                             self.invalid = true;

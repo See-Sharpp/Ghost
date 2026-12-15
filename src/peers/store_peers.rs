@@ -2,18 +2,22 @@ use anyhow::{ensure, Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize)]
 pub struct StoredPeer {
     pub words: Vec<String>,
     pub alias: Option<String>,
+    #[serde(default)]
+    pub ipv6: Option<Ipv6Addr>,
 }
 impl StoredPeer {
-    fn new(words: Vec<String>, alias: Option<String>) -> Self {
+    fn new(words: Vec<String>, alias: Option<String>, ipv6: Option<Ipv6Addr>) -> Self {
         Self {
             words: words.into_iter().map(|word| word.to_lowercase()).collect(),
             alias: alias.map(|alias| alias.to_lowercase()),
+            ipv6,
         }
     }
 
@@ -31,13 +35,8 @@ impl StoredPeer {
         };
         Ok(peers
             .into_iter()
-            .map(|peer| Self::new(peer.words, peer.alias))
+            .map(|peer| Self::new(peer.words, peer.alias, peer.ipv6))
             .collect())
-    }
-
-    fn duplicate_peer(peers: &[StoredPeer], peer: &[String]) -> bool {
-        let duplicate = peers.iter().any(|existing| existing.words == peer);
-        duplicate
     }
 
     fn ensure_alias_available(peers: &[StoredPeer], peer: &StoredPeer) -> Result<()> {
@@ -59,7 +58,11 @@ impl StoredPeer {
 
     fn store_peer_at(path: &Path, peer: StoredPeer) -> Result<()> {
         let mut peers = Self::get_peers(path)?;
-        if Self::duplicate_peer(&peers, &peer.words) {
+        if let Some(stored) = peers.iter_mut().find(|stored| stored.words == peer.words) {
+            if peer.ipv6.is_some() && stored.ipv6 != peer.ipv6 {
+                stored.ipv6 = peer.ipv6;
+                fs::write(path, serde_json::to_string_pretty(&peers)?)?;
+            }
             return Ok(());
         }
         Self::ensure_alias_available(&peers, &peer)?;
@@ -90,13 +93,13 @@ impl StoredPeer {
         Ok("alias added".to_string())
     }
 }
-pub fn add_peer(peer_words: Vec<String>, alias: Option<String>) -> Result<()> {
-    let peer: StoredPeer = StoredPeer::new(peer_words, alias);
+pub fn add_peer(peer_words: Vec<String>, alias: Option<String>, ipv6: Ipv6Addr) -> Result<()> {
+    let peer: StoredPeer = StoredPeer::new(peer_words, alias, Some(ipv6));
     StoredPeer::store_peer(peer)
 }
 
 pub fn modify_peer_alias(words: Vec<String>, alias: String) -> Result<String> {
-    let peer: StoredPeer = StoredPeer::new(words, Some(alias));
+    let peer: StoredPeer = StoredPeer::new(words, Some(alias), None);
     let result = StoredPeer::replace_peer(peer).context("Failed to replace peer alias")?;
     Ok(result)
 }
@@ -113,6 +116,11 @@ pub fn load_peer(alias: String) -> Result<Option<StoredPeer>> {
 pub fn list_peers() -> Result<Vec<StoredPeer>> {
     let path = StoredPeer::peers_file_path()?;
     StoredPeer::get_peers(&path)
+}
+
+pub fn load_peer_by_words(words: &[String]) -> Result<Option<StoredPeer>> {
+    let words: Vec<_> = words.iter().map(|word| word.to_lowercase()).collect();
+    Ok(list_peers()?.into_iter().find(|peer| peer.words == words))
 }
 
 #[cfg(test)]

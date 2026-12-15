@@ -79,6 +79,7 @@ fn blank_alias_is_not_saved_and_escape_cancels_before_leaving_the_page() {
     screen.load(Ok(vec![StoredPeer {
         words: words(),
         alias: None,
+        ipv6: None,
     }]));
     screen.handle_key(KeyCode::Enter);
     screen.alias_input = "  ".into();
@@ -97,6 +98,7 @@ fn table_shows_alias_and_code_columns_and_scrolls_to_all_stored_peers() {
         .map(|id| StoredPeer {
             words: words(),
             alias: Some(format!("peer-{id:03}")),
+            ipv6: None,
         })
         .collect();
     let mut screen = PastConnectionsScreen::new();
@@ -129,6 +131,7 @@ fn empty_error_and_editing_states_render_without_overlapping_small_terminals() {
     screen.load(Ok(vec![StoredPeer {
         words: words(),
         alias: Some("a".repeat(90)),
+        ipv6: None,
     }]));
     for (width, height) in [(160, 48), (120, 36), (80, 24), (62, 14), (30, 8), (1, 1)] {
         for editing in [false, true] {

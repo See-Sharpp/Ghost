@@ -15,11 +15,20 @@ impl Fixture {
     }
 
     pub(crate) fn add(&self, words: Vec<String>, alias: Option<String>) -> Result<()> {
-        StoredPeer::store_peer_at(&self.path, StoredPeer::new(words, alias))
+        StoredPeer::store_peer_at(&self.path, StoredPeer::new(words, alias, None))
+    }
+
+    pub(crate) fn add_with_ipv6(
+        &self,
+        words: Vec<String>,
+        alias: Option<String>,
+        ipv6: Ipv6Addr,
+    ) -> Result<()> {
+        StoredPeer::store_peer_at(&self.path, StoredPeer::new(words, alias, Some(ipv6)))
     }
 
     pub(crate) fn modify(&self, words: Vec<String>, alias: String) -> Result<String> {
-        StoredPeer::replace_peer_at(&self.path, StoredPeer::new(words, Some(alias)))
+        StoredPeer::replace_peer_at(&self.path, StoredPeer::new(words, Some(alias), None))
     }
 
     pub(crate) fn list(&self) -> Result<Vec<StoredPeer>> {
@@ -56,6 +65,7 @@ fn peer(id: usize, alias: Option<&str>) -> StoredPeer {
             "five".into(),
         ],
         alias.map(String::from),
+        None,
     )
 }
 
@@ -74,11 +84,13 @@ fn creates_missing_file_and_preserves_existing_peers_and_optional_aliases() {
         serde_json::json!([
             {
                 "words": ["peer-0", "two", "three", "four", "five"],
-                "alias": "alice"
+                "alias": "alice",
+                "ipv6": null
             },
             {
                 "words": ["peer-1", "two", "three", "four", "five"],
-                "alias": null
+                "alias": null,
+                "ipv6": null
             }
         ])
     );
@@ -183,6 +195,17 @@ fn duplicate_at_capacity_does_not_evict_any_peer() {
     StoredPeer::store_peer_at(&fixture.path, peer(50, Some("Duplicate"))).unwrap();
 
     assert_eq!(fs::read(&fixture.path).unwrap(), before);
+
+    let ipv6 = "200:abcd::50".parse().unwrap();
+    fixture
+        .add_with_ipv6(peer(50, None).words, None, ipv6)
+        .unwrap();
+    let peers = fixture.list().unwrap();
+    assert_eq!(peers.len(), 100);
+    for (saved, id) in peers.iter().zip(0..100) {
+        assert_eq!(saved.words, peer(id, None).words);
+    }
+    assert_eq!(peers[50].ipv6, Some(ipv6));
 }
 
 #[test]
@@ -233,4 +256,47 @@ fn existing_mixed_case_records_are_normalized_on_read_and_next_write() {
     fixture.add(peer(1, None).words, None).unwrap();
     let saved = fs::read_to_string(&fixture.path).unwrap();
     assert_eq!(saved, saved.to_lowercase());
+}
+
+#[test]
+fn ipv6_is_saved_refreshed_on_reconnect_and_preserved_when_renaming() {
+    let fixture = Fixture::new();
+    let words = peer(0, None).words;
+    let ipv6 = "200:ABCD::1".parse().unwrap();
+    fixture
+        .add_with_ipv6(words.clone(), Some("Friend".into()), ipv6)
+        .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.path).unwrap()).unwrap();
+    assert_eq!(saved[0]["ipv6"], "200:abcd::1");
+
+    let updated = "200:abcd::2".parse().unwrap();
+    fixture.add_with_ipv6(words.clone(), None, updated).unwrap();
+    let peers = fixture.list().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].alias.as_deref(), Some("friend"));
+    assert_eq!(peers[0].ipv6, Some(updated));
+
+    fixture.modify(words, "Renamed".into()).unwrap();
+    assert_eq!(
+        fixture.load("RENAMED".into()).unwrap().unwrap().ipv6,
+        Some(updated)
+    );
+}
+
+#[test]
+fn old_records_without_ipv6_are_enriched_after_connecting() {
+    let fixture = Fixture::new();
+    fs::write(
+        &fixture.path,
+        r#"[{"words":["ABACUS","ABDOMEN","ABDOMINAL","ABIDE","ABIDING"],"alias":"Alice"}]"#,
+    )
+    .unwrap();
+    let peer = fixture.load("ALICE".into()).unwrap().unwrap();
+    assert!(peer.ipv6.is_none());
+    let ipv6 = "200:abcd::1".parse().unwrap();
+    fixture.add_with_ipv6(peer.words, None, ipv6).unwrap();
+    let peer = fixture.load("alice".into()).unwrap().unwrap();
+    assert_eq!(peer.ipv6, Some(ipv6));
+    assert_eq!(fixture.list().unwrap().len(), 1);
 }

@@ -42,6 +42,48 @@ fn alias_resolves_case_insensitively_to_the_saved_five_word_code() {
 }
 
 #[test]
+fn saved_aliases_codes_and_recent_selections_connect_using_the_saved_ipv6() {
+    let fixture = crate::peers::store_peers::tests::Fixture::new();
+    let words = code::parse_code("abacus abdomen abdominal abide abiding").unwrap();
+    let ipv6 = "200:abcd::1".parse().unwrap();
+    fixture
+        .add_with_ipv6(words.clone(), Some("Alice-1".into()), ipv6)
+        .unwrap();
+    for input in ["ALICE-1", "ABACUS, ABDOMEN ABDOMINAL ABIDE ABIDING"] {
+        let mut screen = NightfallScreen::new();
+        screen.peer_input = input.into();
+        let request = screen.handle_key_with_lookup(KeyCode::Enter, |input| {
+            Ok(fixture.load(input.clone())?.or_else(|| {
+                let words = code::parse_code(&input)?;
+                fixture
+                    .list()
+                    .unwrap()
+                    .into_iter()
+                    .find(|peer| peer.words == words)
+            }))
+        });
+        assert_eq!(
+            request,
+            Some(ConnectionRequest::ConnectSaved {
+                ipv6,
+                words: words.clone(),
+            })
+        );
+        assert!(!screen.invalid);
+    }
+
+    let mut screen = NightfallScreen::new();
+    screen.recent = vec![words.join(" ")];
+    screen.handle_key(KeyCode::Down);
+    assert_eq!(
+        screen.handle_key_with_lookup(KeyCode::Enter, |_| {
+            Ok(fixture.list()?.into_iter().next())
+        }),
+        Some(ConnectionRequest::ConnectSaved { ipv6, words })
+    );
+}
+
+#[test]
 fn unknown_alias_and_lookup_failures_do_not_start_a_connection() {
     let mut screen = NightfallScreen::new();
     screen.peer_input = "MISSING".into();
@@ -69,34 +111,42 @@ fn only_successful_identified_connections_are_saved_and_existing_aliases_survive
         .events_tx
         .send(ChatEvent::PeerIdentified(words.join(" ")))
         .unwrap();
-    assert!(!screen.poll_with_store(|words, alias| fixture.add(words, alias)));
+    assert!(
+        !screen.poll_with_store(|words, alias, ipv6| { fixture.add_with_ipv6(words, alias, ipv6) })
+    );
     assert!(fixture.list().unwrap().is_empty());
     screen
         .events_tx
         .send(ChatEvent::Closed(Err("failed".into())))
         .unwrap();
-    screen.poll_with_store(|words, alias| fixture.add(words, alias));
+    screen.poll_with_store(|words, alias, ipv6| fixture.add_with_ipv6(words, alias, ipv6));
     assert!(fixture.list().unwrap().is_empty());
 
     screen
         .events_tx
-        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .send(ChatEvent::Connected("[200:abcd::1]:62600".into()))
         .unwrap();
-    assert!(screen.poll_with_store(|words, alias| {
+    assert!(screen.poll_with_store(|words, alias, ipv6| {
         assert!(alias.is_none());
-        fixture.add(words, alias)
+        assert_eq!(ipv6, "200:abcd::1".parse::<Ipv6Addr>().unwrap());
+        fixture.add_with_ipv6(words, alias, ipv6)
     }));
     assert_eq!(fixture.list().unwrap()[0].words, words);
     assert!(fixture.list().unwrap()[0].alias.is_none());
+    assert_eq!(
+        fixture.list().unwrap()[0].ipv6,
+        Some("200:abcd::1".parse().unwrap())
+    );
     fixture.modify(words.clone(), "Friend".into()).unwrap();
     screen
         .events_tx
-        .send(ChatEvent::Connected("[::1]:62600".into()))
+        .send(ChatEvent::Connected("[200:abcd::2]:51847".into()))
         .unwrap();
-    screen.poll_with_store(|words, alias| fixture.add(words, alias));
+    screen.poll_with_store(|words, alias, ipv6| fixture.add_with_ipv6(words, alias, ipv6));
     let saved = fixture.list().unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].alias.as_deref(), Some("friend"));
+    assert_eq!(saved[0].ipv6, Some("200:abcd::2".parse().unwrap()));
 }
 
 #[test]
@@ -112,7 +162,7 @@ fn storage_failure_is_visible_without_closing_the_chat() {
         .events_tx
         .send(ChatEvent::Connected("[::1]:62600".into()))
         .unwrap();
-    screen.poll_with_store(|_, _| Err(anyhow::anyhow!("disk full")));
+    screen.poll_with_store(|_, _, _| Err(anyhow::anyhow!("disk full")));
     assert!(screen.phase == Phase::Chat);
     assert!(render_setup_text(&screen).contains("Peer not saved: disk full"));
 }
@@ -458,6 +508,78 @@ async fn ipv6_pair() -> (TcpStream, TcpStream, [u8; 32]) {
     let (outbound, outbound_key) = outbound.unwrap();
     assert_eq!(inbound_key, outbound_key);
     (inbound, outbound, inbound_key)
+}
+
+#[tokio::test]
+async fn cached_ipv6_connects_directly_and_rejects_a_different_peer_code() {
+    use crate::identity::{handshake, keys::Identity};
+    use ed25519_dalek::SigningKey;
+
+    let alice = Identity {
+        identity: SigningKey::from_bytes(&[1; 32]),
+        code: SigningKey::from_bytes(&[101; 32]),
+    };
+    let bob = Identity {
+        identity: SigningKey::from_bytes(&[2; 32]),
+        code: SigningKey::from_bytes(&[102; 32]),
+    };
+    let code_public = bob.code_public();
+    let words = tokio::task::spawn_blocking(move || code::code_words(&code_public))
+        .await
+        .unwrap()
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for matches in [true, false] {
+            let mut expected = words.clone();
+            if !matches {
+                expected[0] = if expected[0] == "abacus" {
+                    "zoom"
+                } else {
+                    "abacus"
+                }
+                .into();
+            }
+            let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (inbound, outbound) = tokio::join!(
+                async {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let key = init_connection::perform_handshake(&mut stream, false)
+                        .await
+                        .unwrap();
+                    (stream, key)
+                },
+                connect_peer(
+                    ConnectionRequest::ConnectSaved {
+                        ipv6: Ipv6Addr::LOCALHOST,
+                        words: expected.clone(),
+                    },
+                    port,
+                )
+            );
+            let (mut inbound, inbound_key) = inbound;
+            let (mut outbound, outbound_key) = outbound.unwrap();
+            assert_eq!(inbound_key, outbound_key);
+            let (result, remote) = tokio::join!(
+                connection::identify_peer(&mut outbound, &alice, None, Some(&expected)),
+                handshake::exchange(&mut inbound, &bob)
+            );
+            assert!(remote.is_ok());
+            if matches {
+                let (peer, actual) = result.unwrap();
+                assert_eq!(peer.identity_public, bob.identity_public());
+                assert_eq!(actual, words);
+            } else {
+                assert_eq!(
+                    result.err().unwrap(),
+                    "Saved address belongs to a different peer"
+                );
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 fn encrypted_frame(key: &[u8; 32], message: &[u8]) -> Vec<u8> {
