@@ -283,7 +283,7 @@ mod tests {
                 }
             }
             assert!(received_chat && received_candidate);
-            assert!(UdpSocket::bind(source).await.is_err());
+            assert!(UdpSocket::bind(("0.0.0.0", source.port())).await.is_err());
 
             drop(outgoing);
             session.await.unwrap().unwrap();
@@ -321,7 +321,7 @@ mod tests {
                 read_message(&mut peer).await,
                 Message::Chat("discovery is still pending".into())
             );
-            assert!(UdpSocket::bind(source).await.is_err());
+            assert!(UdpSocket::bind(("0.0.0.0", source.port())).await.is_err());
             drop(outgoing);
             timeout(Duration::from_millis(500), session)
                 .await
