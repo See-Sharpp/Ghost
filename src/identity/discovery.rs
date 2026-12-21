@@ -206,7 +206,7 @@ fn find_owner(
     }
 
     // 2. Most widely held first.
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
 
     // 3. Cheap check first; only claims that pass it get the slow fingerprint check.
     let mut slow_checks = 0;

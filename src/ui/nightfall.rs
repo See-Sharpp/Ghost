@@ -56,6 +56,7 @@ pub enum Mode {
 pub enum ConnectionRequest {
     Listen,
     /// Connect straight to an IPv6 address.
+    #[allow(dead_code)]
     Connect(String),
     /// Reconnect to a saved address and verify its owner's code.
     ConnectSaved {

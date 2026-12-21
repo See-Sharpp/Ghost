@@ -37,16 +37,16 @@ pub fn get_ipv6() -> Result<String, Box<dyn Error>> {
     // Require elevated permission
     match client.get_self()? {
         Ok(response) => Ok(response.address.to_string()),
-        Err(err) => Err(Box::from("failed to connect to yggdrasilctl")),
+        Err(_) => Err(Box::from("failed to connect to yggdrasilctl")),
     }
 }
 
 pub fn build_yggdrasil_address(raw_ip: &str, port: u16) -> Result<String, Box<dyn Error>> {
     let ip = raw_ip.trim();
-    if raw_ip.is_empty() {
+    if ip.is_empty() {
         return Err(Box::from("Ip address is empty"));
     }
-    Ok(format!("[{}]:{}", raw_ip, port))
+    Ok(format!("[{}]:{}", ip, port))
 }
 
 /// Listens for a single incoming Yggdrasil connection and performs a bidirectional data swap.
@@ -128,6 +128,7 @@ pub async fn perform_handshake(
     Ok(symmetric_key)
 }
 
+#[allow(dead_code)]
 pub async fn start_initial_connection(
     port: u16,
     target_address: &str,

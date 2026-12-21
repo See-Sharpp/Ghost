@@ -43,7 +43,7 @@ impl CodeClaim {
         }
     }
 
-    pub fn to_bytes(&self) -> [u8; CLAIM_LEN] {
+    pub fn to_bytes(self) -> [u8; CLAIM_LEN] {
         let mut out = [0u8; CLAIM_LEN];
         out[..32].copy_from_slice(&self.code_public);
         out[32..64].copy_from_slice(&self.identity_public);

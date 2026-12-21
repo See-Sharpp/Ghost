@@ -1,9 +1,14 @@
 [package]
 name = "ghost-tui"
-version = "0.1.0"
+version = "1.0.0"
 description = "A command line TUI application for direct P2P connection via ygk"
 authors = ["Yash Solanki <yashvsolanki81@gmail.com>"]
 license = "MIT"
+repository = "https://github.com/See-Sharpp/Ghost"
+homepage = "https://github.com/See-Sharpp/Ghost"
+readme = "README.md"
+keywords = ["tui", "p2p", "chat", "yggdrasil"]
+categories = ["command-line-utilities", "network-programming"]
 edition = "2021"
 
 [dependencies]
@@ -54,8 +59,8 @@ strip = true
 
 
 [package.metadata.deb]
-maintainer = "Vyom <you@example.com>"
-copyright = "2026, Vyom"
+maintainer = "Yash Solanki <yashvsolanki81@gmail.com>"
+copyright = "2026, Yash Solanki"
 depends = "$auto"
 extended-description = "Ghost TUI — checks and installs the Yggdrasil network service"
 assets = [

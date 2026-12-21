@@ -12,6 +12,7 @@ pub struct Store {
     data: Map<String, Value>,
 }
 
+#[allow(dead_code)]
 impl Store {
     pub fn open(qualifier: &str, organization: &str, app: &str) -> Result<Self> {
         let dirs = ProjectDirs::from(qualifier, organization, app)
@@ -73,7 +74,7 @@ impl Store {
 
         let fresh: Vec<String> = Self::pick_unique(5).into_iter().map(String::from).collect();
         let _ = self.put(key, &fresh);
-        return fresh;
+        fresh
     }
 
     fn words() -> Vec<&'static str> {
