@@ -50,8 +50,8 @@ For development, run `cargo run`. To build without launching the application:
 cargo build --release
 ```
 
-The executable is `target/release/ghost-tui` on macOS/Linux and
-`target/release/ghost-tui.exe` on Windows.
+The executable is `target/release/ghost` on macOS/Linux and
+`target/release/ghost.exe` on Windows.
 
 Follow the startup network prompts, then press `Enter` to open the main menu.
 Your five-word code is generated locally, remembered between runs, and published

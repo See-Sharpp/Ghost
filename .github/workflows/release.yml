@@ -48,7 +48,7 @@ jobs:
         run: |
           name=ghost-tui-${TAG}-${{ matrix.target }}
           mkdir "$name"
-          cp target/${{ matrix.target }}/release/ghost-tui LICENSE README.md "$name"/
+          cp target/${{ matrix.target }}/release/ghost LICENSE README.md "$name"/
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
@@ -58,7 +58,7 @@ jobs:
         run: |
           $name = "ghost-tui-$env:TAG-${{ matrix.target }}"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/ghost-tui.exe", LICENSE, README.md $name
+          Copy-Item "target/${{ matrix.target }}/release/ghost.exe", LICENSE, README.md $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File "$name.zip.sha256" -Encoding ascii
           "ASSET=$name.zip" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

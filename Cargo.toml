@@ -11,6 +11,10 @@ keywords = ["tui", "p2p", "chat", "yggdrasil"]
 categories = ["command-line-utilities", "network-programming"]
 edition = "2021"
 
+[[bin]]
+name = "ghost"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 color-eyre = "0.6.5"
@@ -64,7 +68,7 @@ copyright = "2026, Yash Solanki"
 depends = "$auto"
 extended-description = "Ghost TUI — checks and installs the Yggdrasil network service"
 assets = [
-    ["target/release/ghost-tui", "usr/bin/", "755"],
+    ["target/release/ghost", "usr/bin/", "755"],
     ["debian/ghost-tui-helper", "usr/bin/ghost-tui-helper", "755"],
     ["debian/ghost-tui.policy", "usr/share/polkit-1/actions/com.ghosttui.manage-yggdrasil.policy", "644"],
 ]
