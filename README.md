@@ -20,7 +20,8 @@ are experimental, and the security design has not been independently audited.
 
 ## Requirements
 
-- A current stable [Rust toolchain](https://rustup.rs) and Cargo.
+- A current stable [Rust toolchain](https://rustup.rs) and Cargo only when building
+  from source.
 - macOS, Windows, or Linux, with a terminal that supports colors and keyboard input.
   An 80 x 24 terminal or larger is recommended.
 - A running, configured Yggdrasil service on **both peers**.
@@ -33,10 +34,26 @@ application as your normal user.
 
 On Linux, automatic installation currently targets Debian-based systems and
 expects `/usr/bin/ghost-tui-helper` and its polkit policy from the packaged app.
-When running from source, install and configure Yggdrasil separately if that
-helper is unavailable. Other Linux distributions require manual Yggdrasil installation.
+When running from source or installing with Homebrew, install and configure
+Yggdrasil separately if that helper is unavailable. Other Linux distributions
+require manual Yggdrasil installation.
 
 ## Getting started
+
+### Install with Homebrew
+
+With [Homebrew](https://brew.sh) installed, run:
+
+```sh
+brew install see-sharpp/tap/ghost
+ghost
+```
+
+The [Ghost tap](https://github.com/See-Sharpp/homebrew-tap) installs a prebuilt
+binary for Apple Silicon Macs, Intel Macs, or x86_64 Linux. Rust is not required
+for this installation method.
+
+### Build from source
 
 ```sh
 git clone https://github.com/See-Sharpp/Ghost.git
